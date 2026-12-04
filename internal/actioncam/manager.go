@@ -1,0 +1,555 @@
+package actioncam
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// ErrNotConfigured is returned when no action camera is configured.
+var ErrNotConfigured = errors.New("action camera is not configured")
+
+// ErrBusy is returned when another camera command is already running.
+var ErrBusy = errors.New("action camera is busy with another command")
+
+// Link states reported in Snapshot.Link.
+const (
+	LinkIdle       = "idle"       // Sensei is not keeping the camera link up
+	LinkConnecting = "connecting" // joining Wi-Fi / waking over BLE
+	LinkOnline     = "online"     // last status poll succeeded
+	LinkOffline    = "offline"    // keeping the link up, last attempt failed
+)
+
+// Config wires a Manager. Host is fixed at process start.
+type Config struct {
+	Host       string
+	HTTPClient *http.Client
+	Waker      Waker  // nil: no BLE wake
+	Joiner     Joiner // nil: assume the host is already on the camera AP
+	// PollInterval is the keep-alive status poll period (default 5s).
+	PollInterval time.Duration
+	// SettleStep is the poll period while waiting for a mode or shutter
+	// change to take effect (default 300ms).
+	SettleStep time.Duration
+	// SettleTimeout bounds each wait for the camera to reach a state
+	// (default 15s; finalizing a long video can take several seconds).
+	SettleTimeout time.Duration
+	// ReachTimeout bounds the wait for HTTP after a Wi-Fi join (default 8s).
+	ReachTimeout time.Duration
+	Now          func() time.Time
+}
+
+// Snapshot is the cached camera state served to the UI without camera I/O.
+type Snapshot struct {
+	Configured      bool          `json:"configured"`
+	Enabled         bool          `json:"enabled"`
+	Link            string        `json:"link"`
+	Action          string        `json:"action,omitempty"`
+	Info            *Info         `json:"info,omitempty"`
+	Camera          *CameraStatus `json:"camera,omitempty"`
+	LastPollAt      *time.Time    `json:"last_poll_at,omitempty"`
+	LastError       string        `json:"last_error,omitempty"`
+	BLEConfigured   bool          `json:"ble_configured"`
+	WiFiConfigured  bool          `json:"wifi_configured"`
+	IntervalChoices []float64     `json:"interval_choices"`
+}
+
+// DisabledSnapshot is reported when no camera is configured.
+func DisabledSnapshot() Snapshot {
+	return Snapshot{Link: LinkIdle, IntervalChoices: IntervalChoices()}
+}
+
+// CaptureRequest selects what StartCapture records.
+type CaptureRequest struct {
+	Mode            Mode    `json:"mode"`
+	IntervalSeconds float64 `json:"interval_seconds,omitempty"`
+}
+
+// Manager owns the camera link and serializes every camera command.
+type Manager struct {
+	cfg    Config
+	client *Client
+
+	cmdMu sync.Mutex // one camera command (or poll) at a time
+
+	mu       sync.Mutex
+	snap     Snapshot
+	online   bool
+	failures int
+	subs     map[int]chan Snapshot
+	nextSub  int
+}
+
+// New validates cfg and returns a Manager. Call Run to start keep-alive.
+func New(cfg Config) (*Manager, error) {
+	client, err := NewClient(cfg.Host, cfg.HTTPClient)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = 5 * time.Second
+	}
+	if cfg.SettleStep <= 0 {
+		cfg.SettleStep = 300 * time.Millisecond
+	}
+	if cfg.SettleTimeout <= 0 {
+		cfg.SettleTimeout = 15 * time.Second
+	}
+	if cfg.ReachTimeout <= 0 {
+		cfg.ReachTimeout = 8 * time.Second
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	m := &Manager{cfg: cfg, client: client}
+	m.snap = Snapshot{
+		Configured:      true,
+		Link:            LinkIdle,
+		BLEConfigured:   cfg.Waker != nil,
+		WiFiConfigured:  cfg.Joiner != nil,
+		IntervalChoices: IntervalChoices(),
+	}
+	return m, nil
+}
+
+// Snapshot returns the cached state. It never performs camera I/O.
+func (m *Manager) Snapshot() Snapshot {
+	if m == nil {
+		return DisabledSnapshot()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapLocked()
+}
+
+func (m *Manager) snapLocked() Snapshot {
+	s := m.snap
+	if s.Info != nil {
+		v := *s.Info
+		s.Info = &v
+	}
+	if s.Camera != nil {
+		v := *s.Camera
+		s.Camera = &v
+	}
+	if s.LastPollAt != nil {
+		v := *s.LastPollAt
+		s.LastPollAt = &v
+	}
+	s.IntervalChoices = IntervalChoices()
+	return s
+}
+
+// Subscribe delivers snapshots after every change. Slow readers miss
+// intermediate snapshots, never the latest one.
+func (m *Manager) Subscribe() (<-chan Snapshot, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.subs == nil {
+		m.subs = map[int]chan Snapshot{}
+	}
+	id := m.nextSub
+	m.nextSub++
+	ch := make(chan Snapshot, 1)
+	m.subs[id] = ch
+	return ch, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if c, ok := m.subs[id]; ok {
+			delete(m.subs, id)
+			close(c)
+		}
+	}
+}
+
+func (m *Manager) update(fn func(*Snapshot)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fn(&m.snap)
+	snap := m.snapLocked()
+	for _, ch := range m.subs {
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- snap:
+		default:
+		}
+	}
+}
+
+// Run keeps the link up while enabled, polling status every PollInterval
+// and reconnecting with backoff after failures.
+func (m *Manager) Run(ctx context.Context) {
+	timer := time.NewTimer(m.cfg.PollInterval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		delay := m.cfg.PollInterval
+		if m.Snapshot().Enabled && m.cmdMu.TryLock() {
+			err := m.ensureOnlineLocked(ctx)
+			m.cmdMu.Unlock()
+			if err != nil {
+				m.mu.Lock()
+				m.failures++
+				n := m.failures
+				m.mu.Unlock()
+				// 5s, 10s, 20s ... capped at 60s between reconnect attempts.
+				delay = m.cfg.PollInterval << min(n-1, 4)
+				if delay > time.Minute {
+					delay = time.Minute
+				}
+			} else {
+				m.mu.Lock()
+				m.failures = 0
+				m.mu.Unlock()
+			}
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(delay)
+	}
+}
+
+// Connect enables keep-alive and brings the link up now (Wi-Fi join, BLE
+// wake when the camera AP is not reachable).
+func (m *Manager) Connect(ctx context.Context) error {
+	if m == nil {
+		return ErrNotConfigured
+	}
+	m.update(func(s *Snapshot) { s.Enabled = true })
+	if !m.cmdMu.TryLock() {
+		return ErrBusy
+	}
+	defer m.cmdMu.Unlock()
+	return m.ensureOnlineLocked(ctx)
+}
+
+// Disconnect stops keep-alive polling. The camera keeps its current state;
+// Sensei just stops talking to it.
+func (m *Manager) Disconnect() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.online = false
+	m.mu.Unlock()
+	m.update(func(s *Snapshot) { s.Enabled = false; s.Link = LinkIdle; s.Action = "" })
+}
+
+func (m *Manager) setAction(action string) {
+	m.update(func(s *Snapshot) { s.Action = action })
+}
+
+func (m *Manager) recordError(err error) {
+	m.update(func(s *Snapshot) {
+		if err == nil {
+			s.LastError = ""
+		} else {
+			s.LastError = err.Error()
+		}
+	})
+}
+
+// pollLocked reads status once and caches it.
+func (m *Manager) pollLocked(ctx context.Context) (CameraStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	st, err := m.client.Status(ctx)
+	if err != nil {
+		return CameraStatus{}, err
+	}
+	now := m.cfg.Now()
+	m.update(func(s *Snapshot) {
+		v := st
+		s.Camera = &v
+		s.LastPollAt = &now
+		s.Link = LinkOnline
+	})
+	return st, nil
+}
+
+// ensureOnlineLocked verifies the camera answers, escalating through Wi-Fi
+// join and BLE wake.
+func (m *Manager) ensureOnlineLocked(ctx context.Context) error {
+	if _, err := m.pollLocked(ctx); err == nil {
+		m.mu.Lock()
+		fresh := !m.online
+		m.online = true
+		m.mu.Unlock()
+		if fresh {
+			m.onFreshLinkLocked(ctx)
+		}
+		m.recordError(nil)
+		return nil
+	}
+	m.mu.Lock()
+	m.online = false
+	m.mu.Unlock()
+	m.update(func(s *Snapshot) { s.Link = LinkConnecting; s.Action = "connecting" })
+	defer m.setAction("")
+
+	err := m.reconnectLocked(ctx)
+	if err != nil {
+		m.update(func(s *Snapshot) { s.Link = LinkOffline })
+		m.recordError(err)
+		return err
+	}
+	m.mu.Lock()
+	m.online = true
+	m.mu.Unlock()
+	m.onFreshLinkLocked(ctx)
+	m.recordError(nil)
+	return nil
+}
+
+func (m *Manager) reconnectLocked(ctx context.Context) error {
+	var joinErr error
+	if m.cfg.Joiner != nil {
+		jctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		joinErr = m.cfg.Joiner.Join(jctx)
+		cancel()
+		if joinErr == nil {
+			if _, err := m.waitReachableLocked(ctx, m.cfg.ReachTimeout); err == nil {
+				return nil
+			}
+		}
+	}
+	if m.cfg.Waker == nil {
+		if joinErr != nil {
+			return joinErr
+		}
+		return errors.New("camera did not answer on its Wi-Fi address")
+	}
+	m.setAction("waking")
+	wctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	err := m.cfg.Waker.Wake(wctx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	m.setAction("connecting")
+	if m.cfg.Joiner != nil {
+		// The AP needs a few seconds to start beaconing after BLE enables it.
+		deadline := time.Now().Add(40 * time.Second)
+		for {
+			jctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			joinErr = m.cfg.Joiner.Join(jctx)
+			cancel()
+			if joinErr == nil || time.Now().After(deadline) || ctx.Err() != nil {
+				break
+			}
+			if !sleepCtx(ctx, 3*time.Second) {
+				return ctx.Err()
+			}
+		}
+		if joinErr != nil {
+			return joinErr
+		}
+	}
+	_, err = m.waitReachableLocked(ctx, 15*time.Second)
+	return err
+}
+
+func (m *Manager) waitReachableLocked(ctx context.Context, timeout time.Duration) (CameraStatus, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		st, err := m.pollLocked(ctx)
+		if err == nil {
+			return st, nil
+		}
+		if time.Now().After(deadline) {
+			return CameraStatus{}, fmt.Errorf("camera did not answer on its Wi-Fi address: %w", err)
+		}
+		if !sleepCtx(ctx, time.Second) {
+			return CameraStatus{}, ctx.Err()
+		}
+	}
+}
+
+// onFreshLinkLocked refreshes identity and sets the camera clock after a
+// (re)connect, so SD file times line up with job history. Best effort.
+func (m *Manager) onFreshLinkLocked(ctx context.Context) {
+	ictx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if info, err := m.client.Info(ictx); err == nil {
+		m.update(func(s *Snapshot) { s.Info = &info })
+	}
+	if st := m.Snapshot().Camera; st != nil && st.Busy() {
+		return // never touch the clock mid-capture
+	}
+	_ = m.client.SetDateTime(ictx, m.cfg.Now())
+}
+
+// Refresh polls the camera now (for an explicit UI refresh).
+func (m *Manager) Refresh(ctx context.Context) (Snapshot, error) {
+	if m == nil {
+		return DisabledSnapshot(), ErrNotConfigured
+	}
+	if !m.cmdMu.TryLock() {
+		return m.Snapshot(), ErrBusy
+	}
+	defer m.cmdMu.Unlock()
+	_, err := m.pollLocked(ctx)
+	if err != nil {
+		m.recordError(err)
+	}
+	return m.Snapshot(), err
+}
+
+// StartCapture brings the link up, stops any running capture, selects the
+// mode and interval, starts the shutter and verifies the camera is capturing.
+func (m *Manager) StartCapture(ctx context.Context, req CaptureRequest) error {
+	if m == nil {
+		return ErrNotConfigured
+	}
+	if _, err := ParseMode(string(req.Mode)); err != nil {
+		return err
+	}
+	if req.Mode != ModeVideo && req.IntervalSeconds != 0 && !ValidInterval(req.IntervalSeconds) {
+		return fmt.Errorf("unsupported time-lapse interval %gs", req.IntervalSeconds)
+	}
+	m.update(func(s *Snapshot) { s.Enabled = true })
+	m.cmdMu.Lock()
+	defer m.cmdMu.Unlock()
+	err := m.startLocked(ctx, req)
+	m.recordError(err)
+	return err
+}
+
+func (m *Manager) startLocked(ctx context.Context, req CaptureRequest) error {
+	if err := m.ensureOnlineLocked(ctx); err != nil {
+		return err
+	}
+	m.setAction("starting")
+	defer m.setAction("")
+	st, err := m.stopIfBusyLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Mode != req.Mode {
+		if err := m.client.SelectMode(ctx, req.Mode); err != nil {
+			return err
+		}
+		if st, err = m.waitLocked(ctx, "mode change", func(s CameraStatus) bool { return s.Mode == req.Mode && s.Ready }); err != nil {
+			return err
+		}
+	}
+	if req.Mode != ModeVideo && req.IntervalSeconds != 0 {
+		current := st.TimelapseVideoInterval
+		if req.Mode == ModeTimelapsePhoto {
+			current = st.TimelapsePhotoInterval
+		}
+		if current != req.IntervalSeconds {
+			if err := m.client.SetInterval(ctx, req.Mode, req.IntervalSeconds); err != nil {
+				return err
+			}
+		}
+	}
+	if err := m.client.Shutter(ctx, true); err != nil {
+		return err
+	}
+	_, err = m.waitLocked(ctx, "capture start", func(s CameraStatus) bool { return s.Recording })
+	return err
+}
+
+// StopCapture stops capture and waits until the file is finalized.
+func (m *Manager) StopCapture(ctx context.Context) error {
+	if m == nil {
+		return ErrNotConfigured
+	}
+	m.cmdMu.Lock()
+	defer m.cmdMu.Unlock()
+	if err := m.ensureOnlineLocked(ctx); err != nil {
+		m.recordError(err)
+		return err
+	}
+	m.setAction("stopping")
+	defer m.setAction("")
+	_, err := m.stopIfBusyLocked(ctx)
+	m.recordError(err)
+	return err
+}
+
+func (m *Manager) stopIfBusyLocked(ctx context.Context) (CameraStatus, error) {
+	st, err := m.pollLocked(ctx)
+	if err != nil {
+		return st, err
+	}
+	if st.Recording {
+		if err := m.client.Shutter(ctx, false); err != nil {
+			return st, err
+		}
+	}
+	if st.Busy() {
+		return m.waitLocked(ctx, "capture stop", func(s CameraStatus) bool { return !s.Busy() && s.Ready })
+	}
+	return st, nil
+}
+
+func (m *Manager) waitLocked(ctx context.Context, what string, done func(CameraStatus) bool) (CameraStatus, error) {
+	deadline := time.Now().Add(m.cfg.SettleTimeout)
+	var last CameraStatus
+	for {
+		st, err := m.pollLocked(ctx)
+		if err == nil {
+			last = st
+			if done(st) {
+				return st, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return last, fmt.Errorf("camera %s: %w", what, err)
+			}
+			return last, fmt.Errorf("camera %s did not complete within %s", what, m.cfg.SettleTimeout)
+		}
+		if !sleepCtx(ctx, m.cfg.SettleStep) {
+			return last, ctx.Err()
+		}
+	}
+}
+
+// MediaList lists SD card files.
+func (m *Manager) MediaList(ctx context.Context) ([]MediaFile, error) {
+	if m == nil {
+		return nil, ErrNotConfigured
+	}
+	if !m.Snapshot().Enabled {
+		return nil, errors.New("action camera is not connected")
+	}
+	return m.client.MediaList(ctx)
+}
+
+// OpenMedia streams one SD card file. It does not take the command lock:
+// the camera serves media on a separate port and downloads can be long.
+func (m *Manager) OpenMedia(ctx context.Context, folder, name string) (io.ReadCloser, int64, error) {
+	if m == nil {
+		return nil, 0, ErrNotConfigured
+	}
+	return m.client.OpenMedia(ctx, folder, name)
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

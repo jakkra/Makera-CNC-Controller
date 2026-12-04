@@ -1,0 +1,648 @@
+package actioncam
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/uwin/cnc-proxy/internal/machine"
+)
+
+// PolicyConfig is the operator-editable job recording policy.
+type PolicyConfig struct {
+	// Enabled lets job state drive the camera.
+	Enabled bool `json:"enabled"`
+	// Mode and IntervalSeconds select the capture that runs for the whole job.
+	Mode            Mode    `json:"mode"`
+	IntervalSeconds float64 `json:"interval_seconds"`
+	// ClipSeconds is the length of real-time video clips; 0 disables clips.
+	ClipSeconds      int  `json:"clip_seconds"`
+	ClipAtStart      bool `json:"clip_at_start"`
+	ClipAtToolChange bool `json:"clip_at_tool_change"`
+	ClipNearEnd      bool `json:"clip_near_end"`
+	// NearEndPercent is the job progress at which the end clip is taken.
+	NearEndPercent int `json:"near_end_percent"`
+	// StopOnHold stops capture while the job is held/paused and resumes it
+	// when the job runs again.
+	StopOnHold bool `json:"stop_on_hold"`
+	// Clips are skipped below these limits so the time-lapse lasts longer.
+	MinClipBatteryPercent int `json:"min_clip_battery_percent"`
+	MinClipFreeMB         int `json:"min_clip_free_mb"`
+	// Capture is stopped below this free space so the SD card never fills
+	// mid-file (the camera then may not close the file cleanly).
+	MinCaptureFreeMB int `json:"min_capture_free_mb"`
+}
+
+// DefaultPolicy is time-lapse video at 1 s with short clips at job start,
+// tool changes and near the end. 1080p video is ~21 GB/h on the HERO8, so a
+// 15 s clip costs ~90 MB; a 1 s time-lapse produces 1 min of video per 30
+// min of job.
+func DefaultPolicy() PolicyConfig {
+	return PolicyConfig{
+		Enabled:               true,
+		Mode:                  ModeTimelapseVideo,
+		IntervalSeconds:       1,
+		ClipSeconds:           15,
+		ClipAtStart:           true,
+		ClipAtToolChange:      true,
+		ClipNearEnd:           true,
+		NearEndPercent:        97,
+		StopOnHold:            true,
+		MinClipBatteryPercent: 25,
+		MinClipFreeMB:         2000,
+		MinCaptureFreeMB:      300,
+	}
+}
+
+// Validate checks a policy before it is stored.
+func (p PolicyConfig) Validate() error {
+	if _, err := ParseMode(string(p.Mode)); err != nil {
+		return err
+	}
+	if p.Mode != ModeVideo && !ValidInterval(p.IntervalSeconds) {
+		return fmt.Errorf("unsupported time-lapse interval %gs", p.IntervalSeconds)
+	}
+	if p.ClipSeconds != 0 && (p.ClipSeconds < 5 || p.ClipSeconds > 120) {
+		return errors.New("clip length must be 0 (off) or 5–120 seconds")
+	}
+	if p.NearEndPercent < 50 || p.NearEndPercent > 99 {
+		return errors.New("near-end clip progress must be 50–99%")
+	}
+	if p.MinClipBatteryPercent < 0 || p.MinClipBatteryPercent > 100 {
+		return errors.New("minimum clip battery must be 0–100%")
+	}
+	if p.MinClipFreeMB < 0 || p.MinCaptureFreeMB < 0 {
+		return errors.New("free space limits must not be negative")
+	}
+	return nil
+}
+
+// PolicyStore persists the policy as JSON with atomic replace.
+type PolicyStore struct {
+	path string
+	mu   sync.Mutex
+}
+
+func NewPolicyStore(path string) *PolicyStore { return &PolicyStore{path: path} }
+
+// Load returns the stored policy, or the defaults when none is stored.
+func (s *PolicyStore) Load() (PolicyConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return DefaultPolicy(), nil
+	}
+	if err != nil {
+		return DefaultPolicy(), err
+	}
+	p := DefaultPolicy()
+	if err := json.Unmarshal(data, &p); err != nil {
+		return DefaultPolicy(), fmt.Errorf("action camera policy: %w", err)
+	}
+	if err := p.Validate(); err != nil {
+		return DefaultPolicy(), fmt.Errorf("action camera policy: %w", err)
+	}
+	return p, nil
+}
+
+// Save validates and atomically replaces the stored policy.
+func (s *PolicyStore) Save(p PolicyConfig) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".actioncam-policy-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, s.path); err != nil {
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+// Recorder is the camera surface the automation drives (a *Manager).
+type Recorder interface {
+	StartCapture(ctx context.Context, req CaptureRequest) error
+	StopCapture(ctx context.Context) error
+	Snapshot() Snapshot
+}
+
+// AutomationStatus is reported to the UI.
+type AutomationStatus struct {
+	Policy    PolicyConfig `json:"policy"`
+	JobActive bool         `json:"job_active"`
+	// Phase is what the automation is doing: idle, timelapse, clip, held.
+	Phase     string     `json:"phase"`
+	LastEvent string     `json:"last_event,omitempty"`
+	EventAt   *time.Time `json:"event_at,omitempty"`
+	LastError string     `json:"last_error,omitempty"`
+	Clips     int        `json:"clips"`
+}
+
+// Automation turns observed machine status into camera actions. Status
+// observation never blocks on the camera: a single worker goroutine owns
+// every camera command and reconciles towards the desired state.
+type Automation struct {
+	rec   Recorder
+	store *PolicyStore
+	now   func() time.Time
+	// clipUnit scales ClipSeconds (tests use milliseconds).
+	clipUnit time.Duration
+	// MinClipGap suppresses back-to-back clips (e.g. consecutive tool changes).
+	minClipGap time.Duration
+	retryDelay time.Duration
+
+	mu     sync.Mutex
+	policy PolicyConfig
+	// observed job state
+	jobActive     bool
+	held          bool
+	toolChanging  bool
+	changeClipped bool
+	lastTool      int
+	haveTool      bool
+	nearEndDone   bool
+	// desired state
+	wantCapture bool
+	pendingClip string
+	lastClipAt  time.Time
+	clipCancel  context.CancelFunc
+	// we started the current capture; never stop the operator's own capture
+	owns   bool
+	status AutomationStatus
+
+	signal chan struct{}
+}
+
+// AutomationOptions tunes timing for tests.
+type AutomationOptions struct {
+	Now        func() time.Time
+	ClipUnit   time.Duration
+	MinClipGap time.Duration
+	RetryDelay time.Duration
+}
+
+// NewAutomation loads the stored policy (defaults on error, reported in
+// status) and returns an idle automation. Call Run to start it.
+func NewAutomation(rec Recorder, store *PolicyStore, opts AutomationOptions) *Automation {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.ClipUnit <= 0 {
+		opts.ClipUnit = time.Second
+	}
+	if opts.MinClipGap <= 0 {
+		opts.MinClipGap = 90 * time.Second
+	}
+	if opts.RetryDelay <= 0 {
+		opts.RetryDelay = 20 * time.Second
+	}
+	a := &Automation{rec: rec, store: store, now: opts.Now, clipUnit: opts.ClipUnit, minClipGap: opts.MinClipGap, retryDelay: opts.RetryDelay, signal: make(chan struct{}, 1)}
+	p, err := store.Load()
+	a.policy = p
+	a.status.Phase = "idle"
+	if err != nil {
+		a.status.LastError = err.Error()
+	}
+	return a
+}
+
+// Status returns the automation state.
+func (a *Automation) Status() AutomationStatus {
+	if a == nil {
+		return AutomationStatus{Policy: DefaultPolicy(), Phase: "idle"}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.status
+	s.Policy = a.policy
+	s.JobActive = a.jobActive
+	if s.EventAt != nil {
+		v := *s.EventAt
+		s.EventAt = &v
+	}
+	return s
+}
+
+// Policy returns the active policy.
+func (a *Automation) Policy() PolicyConfig {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.policy
+}
+
+// SetPolicy stores and activates a new policy. Disabling during a job stops
+// the capture the automation started.
+func (a *Automation) SetPolicy(p PolicyConfig) error {
+	if err := a.store.Save(p); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.policy = p
+	if !p.Enabled {
+		a.wantCapture = false
+		a.pendingClip = ""
+		a.cancelClipLocked()
+	} else if a.jobActive && !a.held {
+		a.wantCapture = true
+	}
+	a.mu.Unlock()
+	a.kick()
+	return nil
+}
+
+func (a *Automation) kick() {
+	select {
+	case a.signal <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Automation) cancelClipLocked() {
+	if a.clipCancel != nil {
+		a.clipCancel()
+	}
+}
+
+func (a *Automation) eventLocked(text string) {
+	now := a.now()
+	a.status.LastEvent = text
+	a.status.EventAt = &now
+}
+
+// JobActive reports whether st shows a file job in progress: the firmware
+// only reports P:<lines,percent,elapsed> while its player runs a file, so
+// MDI moves and jogging (state Run without P) never count as a job.
+func JobActive(st machine.Status) bool {
+	switch st.State {
+	case machine.Run, machine.Hold, machine.Pause, machine.Wait, machine.Tool:
+	default:
+		return false
+	}
+	return len(st.Progress) >= 3 && st.Progress[0] > 0
+}
+
+func isToolChange(st machine.Status) bool {
+	if st.State == machine.Tool {
+		return true
+	}
+	return st.Tool != nil && st.Tool.Target != nil && *st.Tool.Target != st.Tool.Active
+}
+
+// Observe folds one machine status into the desired camera state.
+func (a *Automation) Observe(st machine.Status) {
+	a.mu.Lock()
+	defer a.kick()
+	defer a.mu.Unlock()
+	active := JobActive(st)
+	p := a.policy
+	clipsOn := p.ClipSeconds > 0
+
+	switch {
+	case st.State == machine.Alarm && a.jobActive:
+		a.jobActive = false
+		a.endJobLocked("alarm: capture stopped")
+		return
+	case active && !a.jobActive:
+		a.jobActive = true
+		a.held = false
+		a.nearEndDone = false
+		a.changeClipped = false
+		a.toolChanging = isToolChange(st)
+		a.haveTool = st.Tool != nil
+		if st.Tool != nil {
+			a.lastTool = st.Tool.Active
+		}
+		a.status.Clips = 0
+		if !p.Enabled {
+			return
+		}
+		a.wantCapture = true
+		a.eventLocked("job started")
+		if clipsOn && p.ClipAtStart {
+			a.pendingClip = "job start"
+		}
+		return
+	case !active && a.jobActive:
+		a.jobActive = false
+		a.endJobLocked("job ended: capture stopped")
+		return
+	case !active:
+		return
+	}
+
+	// Job in progress.
+	held := st.State == machine.Hold || st.State == machine.Pause
+	if held != a.held {
+		a.held = held
+		if p.Enabled && p.StopOnHold {
+			a.wantCapture = !held
+			if held {
+				a.pendingClip = ""
+				a.cancelClipLocked()
+				a.eventLocked("job held: capture paused")
+			} else {
+				a.eventLocked("job resumed: capture resumed")
+			}
+		}
+	}
+
+	changing := isToolChange(st)
+	toolChanged := false
+	if st.Tool != nil {
+		if a.haveTool && st.Tool.Active != a.lastTool {
+			toolChanged = true
+		}
+		a.lastTool = st.Tool.Active
+		a.haveTool = true
+	}
+	// One clip per tool change: at the start of a reported change (state
+	// Tool / differing target), or at the tool number flip when the change
+	// was never reported as such.
+	trigger := false
+	if changing && !a.toolChanging {
+		trigger = true
+		a.changeClipped = true
+	}
+	if toolChanged {
+		if a.changeClipped {
+			a.changeClipped = false
+		} else {
+			trigger = true
+		}
+	}
+	a.toolChanging = changing
+	if p.Enabled && clipsOn && p.ClipAtToolChange && trigger && !a.held {
+		a.requestClipLocked("tool change")
+	}
+
+	if p.Enabled && clipsOn && p.ClipNearEnd && !a.nearEndDone && len(st.Progress) >= 2 && st.Progress[1] >= float64(p.NearEndPercent) {
+		a.nearEndDone = true
+		if !a.held {
+			a.requestClipLocked("near end")
+		}
+	}
+}
+
+func (a *Automation) requestClipLocked(reason string) {
+	if a.pendingClip != "" {
+		return
+	}
+	if !a.lastClipAt.IsZero() && a.now().Sub(a.lastClipAt) < a.minClipGap {
+		return
+	}
+	a.pendingClip = reason
+}
+
+func (a *Automation) endJobLocked(event string) {
+	a.held = false
+	a.pendingClip = ""
+	a.cancelClipLocked()
+	if a.wantCapture || a.owns {
+		a.eventLocked(event)
+	}
+	a.wantCapture = false
+}
+
+// Run consumes machine statuses and drives the camera until ctx ends.
+func (a *Automation) Run(ctx context.Context, statuses <-chan machine.Status) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.worker(ctx)
+	}()
+	defer func() { <-done }()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case st, ok := <-statuses:
+			if !ok {
+				return
+			}
+			a.Observe(st)
+		}
+	}
+}
+
+// worker is the only goroutine that issues automation camera commands.
+func (a *Automation) worker(ctx context.Context) {
+	retry := time.NewTimer(time.Hour)
+	retry.Stop()
+	defer retry.Stop()
+	// After a failure, status-driven kicks wait for the retry timer so an
+	// unreachable camera is not hammered on every machine status report.
+	backingOff := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.signal:
+			if backingOff {
+				continue
+			}
+		case <-retry.C:
+			backingOff = false
+		}
+		if err := a.step(ctx); err != nil && ctx.Err() == nil {
+			a.mu.Lock()
+			a.status.LastError = err.Error()
+			a.mu.Unlock()
+			backingOff = true
+			retry.Reset(a.retryDelay)
+		}
+	}
+}
+
+// step performs at most one pending clip, then reconciles capture.
+func (a *Automation) step(ctx context.Context) error {
+	for {
+		a.mu.Lock()
+		want, clip, p := a.wantCapture, a.pendingClip, a.policy
+		a.pendingClip = ""
+		a.mu.Unlock()
+		if clip != "" && want {
+			if err := a.runClip(ctx, clip, p); err != nil {
+				return err
+			}
+			continue
+		}
+		return a.reconcile(ctx, p)
+	}
+}
+
+func (a *Automation) reconcile(ctx context.Context, p PolicyConfig) error {
+	a.mu.Lock()
+	want, owns := a.wantCapture, a.owns
+	a.mu.Unlock()
+	cam := a.rec.Snapshot().Camera
+	if want {
+		if reason := captureBlocked(cam, p); reason != "" {
+			want = false
+			a.mu.Lock()
+			if a.status.LastEvent != reason {
+				a.eventLocked(reason)
+			}
+			a.mu.Unlock()
+		}
+	}
+	switch {
+	case want:
+		if owns && cam != nil && cam.Recording && cam.Mode == p.Mode {
+			a.setPhase("timelapse")
+			return nil
+		}
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err := a.rec.StartCapture(cctx, CaptureRequest{Mode: p.Mode, IntervalSeconds: p.IntervalSeconds})
+		cancel()
+		if err != nil {
+			return fmt.Errorf("start %s: %w", p.Mode, err)
+		}
+		a.mu.Lock()
+		a.owns = true
+		a.status.LastError = ""
+		stillWanted := a.wantCapture
+		a.mu.Unlock()
+		a.setPhase("timelapse")
+		if !stillWanted {
+			a.kick()
+		}
+		return nil
+	case owns:
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err := a.rec.StopCapture(cctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("stop capture: %w", err)
+		}
+		a.mu.Lock()
+		a.owns = false
+		a.status.LastError = ""
+		a.mu.Unlock()
+		a.setIdlePhase()
+	default:
+		a.setIdlePhase()
+	}
+	return nil
+}
+
+func (a *Automation) setIdlePhase() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.jobActive && a.held {
+		a.status.Phase = "held"
+	} else {
+		a.status.Phase = "idle"
+	}
+}
+
+func (a *Automation) setPhase(phase string) {
+	a.mu.Lock()
+	a.status.Phase = phase
+	a.mu.Unlock()
+}
+
+// captureBlocked stops all capture when the SD card is nearly full.
+func captureBlocked(cam *CameraStatus, p PolicyConfig) string {
+	if cam != nil && cam.RemainingSpaceMB > 0 && cam.RemainingSpaceMB < p.MinCaptureFreeMB {
+		return fmt.Sprintf("SD card below %d MB: capture stopped", p.MinCaptureFreeMB)
+	}
+	return ""
+}
+
+func clipBlocked(cam *CameraStatus, p PolicyConfig) string {
+	if cam == nil {
+		return ""
+	}
+	if cam.BatteryPercent > 0 && cam.BatteryPercent < p.MinClipBatteryPercent {
+		return fmt.Sprintf("battery %d%%: clips skipped", cam.BatteryPercent)
+	}
+	if cam.RemainingSpaceMB > 0 && cam.RemainingSpaceMB < p.MinClipFreeMB {
+		return fmt.Sprintf("SD card %d MB free: clips skipped", cam.RemainingSpaceMB)
+	}
+	return ""
+}
+
+// runClip records a real-time clip; the following reconcile switches back
+// to the job's time-lapse mode. A hold or job end cancels the clip early.
+func (a *Automation) runClip(ctx context.Context, reason string, p PolicyConfig) error {
+	if blocked := clipBlocked(a.rec.Snapshot().Camera, p); blocked != "" {
+		a.mu.Lock()
+		a.eventLocked(blocked)
+		a.mu.Unlock()
+		return nil
+	}
+	clipCtx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	a.clipCancel = cancel
+	a.lastClipAt = a.now()
+	a.status.Phase = "clip"
+	a.eventLocked("clip: " + reason)
+	a.mu.Unlock()
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		a.clipCancel = nil
+		a.mu.Unlock()
+	}()
+
+	sctx, scancel := context.WithTimeout(ctx, 2*time.Minute)
+	err := a.rec.StartCapture(sctx, CaptureRequest{Mode: ModeVideo})
+	scancel()
+	if err != nil {
+		return fmt.Errorf("clip (%s): %w", reason, err)
+	}
+	a.mu.Lock()
+	a.owns = true
+	a.status.Clips++
+	a.mu.Unlock()
+	sleepCtx(clipCtx, time.Duration(p.ClipSeconds)*a.clipUnit)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Stop explicitly so the clip ends as its own file even when the next
+	// step is a stop anyway.
+	stctx, stcancel := context.WithTimeout(ctx, 2*time.Minute)
+	err = a.rec.StopCapture(stctx)
+	stcancel()
+	if err != nil {
+		return fmt.Errorf("clip (%s) stop: %w", reason, err)
+	}
+	a.mu.Lock()
+	a.owns = false
+	a.mu.Unlock()
+	return nil
+}
