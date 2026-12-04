@@ -318,17 +318,24 @@ func (c *Client) Shutter(ctx context.Context, on bool) error {
 	return c.command(ctx, "/gp/gpControl/command/shutter", url.Values{"p": {p}})
 }
 
-// SelectMode switches the camera into mode. Time-lapse photo cannot be set
-// with set_mode on the HERO8 (verified); it needs the legacy sub_mode call.
+// SelectMode switches the camera into mode with the legacy mode/sub_mode
+// call. On HERO8 Labs HD8.01.02.51.75 set_mode answers 200 but does not
+// change the mode (verified 2026-12-04); sub_mode does: video group 0 has
+// video (0) and time-lapse video (1), multishot group 2 has time-lapse
+// photo (1). Callers verify the switch through status 89.
 func (c *Client) SelectMode(ctx context.Context, mode Mode) error {
+	var group, sub string
 	switch mode {
-	case ModeVideo, ModeTimelapseVideo:
-		return c.command(ctx, "/gp/gpControl/command/set_mode", url.Values{"p": {strconv.Itoa(mode.flatMode())}})
+	case ModeVideo:
+		group, sub = "0", "0"
+	case ModeTimelapseVideo:
+		group, sub = "0", "1"
 	case ModeTimelapsePhoto:
-		return c.command(ctx, "/gp/gpControl/command/sub_mode", url.Values{"mode": {"2"}, "sub_mode": {"1"}})
+		group, sub = "2", "1"
 	default:
 		return fmt.Errorf("unsupported capture mode %q", mode)
 	}
+	return c.command(ctx, "/gp/gpControl/command/sub_mode", url.Values{"mode": {group}, "sub_mode": {sub}})
 }
 
 // SetInterval sets the time-lapse interval for mode.

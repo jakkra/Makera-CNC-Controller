@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="styles/camera.css">
 <link rel="stylesheet" href="styles/files.css">
 <link rel="stylesheet" href="styles/mobile.css">
+<link rel="stylesheet" href="styles/actioncam.css">
 </head>
 <body>
 <template id="machine-readout-template">
@@ -260,7 +261,7 @@
         <section id="dashboard-program-tools" class="program-tool-list" data-program-tool-list aria-label="Tools used by current job" hidden></section>
       </section>
       <section class="dashboard-panel dashboard-job" data-dashboard-panel="job">
-        <div class="dashboard-heading dashboard-job-heading"><div><span class="dashboard-eyebrow">Current job</span><h2 id="dashboard-job-title">No active job</h2></div></div>
+        <div class="dashboard-heading dashboard-job-heading"><div><span class="dashboard-eyebrow">Current job</span><h2 id="dashboard-job-title">No active job</h2></div><button type="button" id="dashboard-actioncam-open" class="actioncam-open" aria-label="GoPro action camera" title="GoPro action camera" hidden><span class="actioncam-dot" aria-hidden="true"></span>GoPro</button></div>
         <div class="dashboard-progress">
           <div class="dashboard-progress-main"><span id="dashboard-progress-label">Progress</span><progress id="dashboard-progress-bar" max="100" value="0"></progress></div>
           <div class="dashboard-time"><span>Elapsed</span><strong id="dashboard-elapsed">-</strong></div>
@@ -1004,6 +1005,61 @@
       <label class="camera-image-check"><input id="camera-image-dynamic" type="checkbox"> Allow a lower frame rate in dim light</label>
       <p class="camera-image-note">Exposure changes apply at once. In automatic mode, Brightness sets how bright the camera aims to make the picture. Focus and exposure are restored when the camera is reconnected.</p>
       <button type="button" id="camera-image-reset">Reset exposure to defaults</button>
+    </fieldset>
+  </div>
+</dialog>
+<dialog id="actioncam-modal" class="actioncam-modal" aria-labelledby="actioncam-title">
+  <div class="machine-settings-modal-head">
+    <h2 id="actioncam-title">Action camera</h2>
+    <button type="button" id="actioncam-close" aria-label="Close action camera">Close</button>
+  </div>
+  <div class="actioncam-body">
+    <dl class="actioncam-readout">
+      <div><dt>Link</dt><dd id="actioncam-link">-</dd></div>
+      <div><dt>Battery</dt><dd id="actioncam-battery">-</dd></div>
+      <div><dt>Mode</dt><dd id="actioncam-mode">-</dd></div>
+      <div><dt>Capture</dt><dd id="actioncam-recording">-</dd></div>
+      <div class="actioncam-readout-wide"><dt>SD card</dt><dd id="actioncam-storage">-</dd></div>
+      <div class="actioncam-readout-wide"><dt>Job recording</dt><dd id="actioncam-job">-</dd></div>
+    </dl>
+    <div class="actioncam-actions">
+      <button type="button" id="actioncam-connect" class="actioncam-connect">Connect</button>
+      <button type="button" id="actioncam-refresh">Refresh</button>
+    </div>
+    <fieldset class="actioncam-section">
+      <legend>Manual capture</legend>
+      <div class="camera-image-choices" role="group" aria-label="Manual capture mode">
+        <button type="button" data-actioncam-mode="timelapse_video" aria-pressed="true">Time-lapse video</button>
+        <button type="button" data-actioncam-mode="timelapse_photo" aria-pressed="false">Time-lapse photo</button>
+        <button type="button" data-actioncam-mode="video" aria-pressed="false">Video</button>
+      </div>
+      <div class="actioncam-row">
+        <label class="actioncam-field" for="actioncam-interval"><span>Interval</span><select id="actioncam-interval"></select></label>
+        <button type="button" id="actioncam-stop">Stop</button>
+        <button type="button" id="actioncam-start" class="primary">Start</button>
+      </div>
+    </fieldset>
+    <fieldset class="actioncam-section">
+      <legend>Job recording</legend>
+      <label class="camera-image-check"><input id="actioncam-auto" type="checkbox"> Record file jobs automatically</label>
+      <div class="camera-image-choices" role="group" aria-label="Job capture mode">
+        <button type="button" data-actioncam-policy-mode="timelapse_video" aria-pressed="true">Time-lapse video</button>
+        <button type="button" data-actioncam-policy-mode="timelapse_photo" aria-pressed="false">Time-lapse photo</button>
+        <button type="button" data-actioncam-policy-mode="video" aria-pressed="false">Video</button>
+      </div>
+      <div class="actioncam-row">
+        <label class="actioncam-field" for="actioncam-policy-interval"><span>Interval</span><select id="actioncam-policy-interval"></select></label>
+        <label class="actioncam-field" for="actioncam-clip-seconds"><span>Real-time clips</span><select id="actioncam-clip-seconds"></select></label>
+      </div>
+      <div class="actioncam-checks" role="group" aria-label="Clip moments">
+        <label class="camera-image-check"><input id="actioncam-clip-start" type="checkbox"> Clip at job start</label>
+        <label class="camera-image-check"><input id="actioncam-clip-tool" type="checkbox"> Clip at tool changes</label>
+        <label class="camera-image-check"><input id="actioncam-clip-end" type="checkbox"> Clip near the end</label>
+        <label class="camera-image-check"><input id="actioncam-stop-on-hold" type="checkbox"> Pause while the job is held</label>
+      </div>
+      <div class="dashboard-camera-focus-actions">
+        <button type="button" id="actioncam-policy-save" class="primary">Save</button>
+      </div>
     </fieldset>
   </div>
 </dialog>

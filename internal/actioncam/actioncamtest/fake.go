@@ -125,28 +125,24 @@ func (c *Camera) shutter(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, "{}")
 }
 
-func (c *Camera) setMode(w http.ResponseWriter, r *http.Request) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	p, _ := strconv.Atoi(r.URL.Query().Get("p"))
-	// Like the real HERO8, set_mode cannot select time-lapse photo (20).
-	if c.recording || (p != 12 && p != 13) {
-		http.Error(w, "rejected", http.StatusForbidden)
-		return
-	}
-	c.flatMode = p
+// setMode mirrors the real HERO8 Labs firmware: HTTP 200, no mode change.
+func (c *Camera) setMode(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprint(w, "{}")
 }
+
+// subModeFlat is the mode/sub_mode -> flat mode table observed on the camera.
+var subModeFlat = map[string]int{"0/0": 12, "0/1": 13, "1/1": 17, "2/0": 19, "2/1": 20}
 
 func (c *Camera) subMode(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	q := r.URL.Query()
-	if c.recording || q.Get("mode") != "2" || q.Get("sub_mode") != "1" {
+	flat, ok := subModeFlat[q.Get("mode")+"/"+q.Get("sub_mode")]
+	if c.recording || !ok {
 		http.Error(w, "rejected", http.StatusForbidden)
 		return
 	}
-	c.flatMode = 20
+	c.flatMode = flat
 	fmt.Fprint(w, "{}")
 }
 

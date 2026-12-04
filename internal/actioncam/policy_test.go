@@ -287,7 +287,7 @@ func TestAutomationWithManagerAndFakeCamera(t *testing.T) {
 		return flat == 13 && rec && h.auto.Status().Phase == "timelapse"
 	})
 	reqs := strings.Join(cam.Requests(true), "\n")
-	if !strings.Contains(reqs, "set_mode?p=12") || strings.Count(reqs, "shutter?p=1") != 2 {
+	if !strings.Contains(reqs, "sub_mode?mode=0&sub_mode=0") || strings.Count(reqs, "shutter?p=1") != 2 {
 		t.Fatalf("expected clip then time-lapse:\n%s", reqs)
 	}
 	h.send(machine.Status{State: machine.Idle})
@@ -314,4 +314,21 @@ func TestAutomationOperatorOverrideStandsAsideUntilNextJob(t *testing.T) {
 	// Next job: policy is back.
 	h.send(job(machine.Run, 1, 1))
 	h.waitCalls("start:timelapse_video,start:timelapse_video")
+}
+
+func TestAutomationIgnoresUnknownMachineState(t *testing.T) {
+	p := DefaultPolicy()
+	p.ClipAtStart = false
+	h := startAutomation(t, &fakeRecorder{}, &p)
+	h.send(job(machine.Run, 1, 1))
+	h.waitCalls("start:timelapse_video")
+	h.send(machine.Status{State: machine.Unknown})
+	h.send(job(machine.Run, 5, 1))
+	time.Sleep(30 * time.Millisecond)
+	if c := h.rec.Calls(); c != "start:timelapse_video" {
+		t.Fatalf("link blip disturbed the recording: %q", c)
+	}
+	if !h.auto.Status().JobActive {
+		t.Fatal("job no longer active after link blip")
+	}
 }

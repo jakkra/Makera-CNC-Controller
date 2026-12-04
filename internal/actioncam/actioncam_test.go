@@ -84,13 +84,13 @@ func TestStartCaptureSelectsModeAndInterval(t *testing.T) {
 		t.Fatalf("TLP interval = %d, want 10", tlp)
 	}
 	reqs := strings.Join(cam.Requests(true), "\n")
-	for _, want := range []string{"set_mode?p=13", "setting/5/2", "shutter?p=0", "sub_mode?mode=2&sub_mode=1", "setting/30/10"} {
+	for _, want := range []string{"sub_mode?mode=0&sub_mode=1", "setting/5/2", "shutter?p=0", "sub_mode?mode=2&sub_mode=1", "setting/30/10"} {
 		if !strings.Contains(reqs, want) {
 			t.Errorf("missing request %q in\n%s", want, reqs)
 		}
 	}
-	if strings.Contains(reqs, "set_mode?p=20") {
-		t.Errorf("used set_mode for time-lapse photo:\n%s", reqs)
+	if strings.Contains(reqs, "set_mode") {
+		t.Errorf("used set_mode (a no-op on HERO8 Labs firmware):\n%s", reqs)
 	}
 	if err := m.StopCapture(ctx); err != nil {
 		t.Fatal(err)
@@ -306,5 +306,34 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not reached")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestRecordingElapsedWhenCameraReportsNoCounter(t *testing.T) {
+	cam := actioncamtest.New()
+	defer cam.Close()
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.Local)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	m := newTestManager(t, cam, Config{Now: clock})
+	ctx := context.Background()
+	if err := m.StartCapture(ctx, CaptureRequest{Mode: ModeTimelapseVideo, IntervalSeconds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	now = now.Add(95 * time.Second)
+	mu.Unlock()
+	snap, err := m.Refresh(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Camera.RecordingSeconds != 95 {
+		t.Fatalf("recording seconds = %d, want 95", snap.Camera.RecordingSeconds)
+	}
+	if err := m.StopCapture(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if snap := m.Snapshot(); snap.Camera.RecordingSeconds != 0 {
+		t.Fatalf("after stop = %d", snap.Camera.RecordingSeconds)
 	}
 }

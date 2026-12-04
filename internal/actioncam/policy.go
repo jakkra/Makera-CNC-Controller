@@ -351,6 +351,11 @@ func (a *Automation) Observe(st machine.Status) {
 	a.mu.Lock()
 	defer a.kick()
 	defer a.mu.Unlock()
+	if st.State == machine.Unknown {
+		// A lost or reconnecting machine link says nothing about the job;
+		// ending it here would split the recording and add a start clip.
+		return
+	}
 	active := JobActive(st)
 	p := a.policy
 	clipsOn := p.ClipSeconds > 0

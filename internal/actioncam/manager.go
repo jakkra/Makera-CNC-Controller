@@ -80,6 +80,9 @@ type Manager struct {
 	snap     Snapshot
 	online   bool
 	failures int
+	// recStart is when a poll first saw the current capture; time-lapse
+	// modes report no progress counter (status 13 stays 0).
+	recStart time.Time
 	subs     map[int]chan Snapshot
 	nextSub  int
 }
@@ -273,6 +276,18 @@ func (m *Manager) pollLocked(ctx context.Context) (CameraStatus, error) {
 		return CameraStatus{}, err
 	}
 	now := m.cfg.Now()
+	m.mu.Lock()
+	if st.Recording {
+		if m.recStart.IsZero() {
+			m.recStart = now
+		}
+		if st.RecordingSeconds == 0 {
+			st.RecordingSeconds = int(now.Sub(m.recStart) / time.Second)
+		}
+	} else {
+		m.recStart = time.Time{}
+	}
+	m.mu.Unlock()
 	m.update(func(s *Snapshot) {
 		v := st
 		s.Camera = &v

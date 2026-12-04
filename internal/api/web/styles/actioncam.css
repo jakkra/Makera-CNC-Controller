@@ -1,0 +1,23 @@
+  .dashboard-job-heading .actioncam-open { flex: none; display: inline-flex; align-items: center; gap: 8px; min-width: 88px; min-height: 36px; justify-content: center; }
+  .dashboard-job .dashboard-heading:has(.actioncam-open:not([hidden])) { grid-template-columns: minmax(0, 1fr) auto; justify-content: stretch; align-items: center; }
+  .actioncam-open .actioncam-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .actioncam-open.is-recording .actioncam-dot { background: var(--err); }
+  .actioncam-modal { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; }
+  .actioncam-body { display: grid; gap: 16px; padding: 16px; }
+  .actioncam-readout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0; }
+  .actioncam-readout > div { min-width: 0; }
+  .actioncam-readout-wide { grid-column: 1 / -1; }
+  .actioncam-readout dt { color: var(--muted); font-size: 12px; }
+  .actioncam-readout dd { margin: 0; min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .actioncam-actions { display: flex; gap: 8px; }
+  .actioncam-actions button { min-height: 44px; }
+  .actioncam-connect { min-width: 120px; }
+  .actioncam-section { display: grid; gap: 12px; margin: 0; padding: 16px 0 0; border: 0; border-top: 1px solid var(--border); min-width: 0; }
+  .actioncam-section legend { padding: 0 0 8px; font-weight: 650; }
+  .actioncam-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: end; }
+  .actioncam-row:has(> .actioncam-field + .actioncam-field) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .actioncam-row button { min-width: 88px; min-height: 36px; }
+  .actioncam-field { display: grid; gap: 4px; color: var(--muted); font-size: 12px; min-width: 0; }
+  .actioncam-field select { width: 100%; min-height: 36px; }
+  .actioncam-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+  .actioncam-checks .camera-image-check { min-height: 40px; font-size: 13px; }

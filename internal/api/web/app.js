@@ -11,6 +11,7 @@ import { bindButtonAction, escapeHtml, setElementBusy, setSoftDisabled, setTextI
 import { fmtActiveFeed, fmtAge, fmtCoord, fmtDashboardFeed, fmtDashboardSpindle, fmtDuration, fmtPos, fmtSize, fmtSpindle, fmtTemperature, fmtTime } from "./modules/format.js";
 import { mountMaintenance } from "./modules/maintenance.js";
 import { mountDashboardCamera } from "./modules/camera.js";
+import { mountActionCam } from "./modules/actioncam.js";
 import { createDashboardTelemetry } from "./modules/dashboard-telemetry.js";
 import { createDashboardView } from "./modules/dashboard-view.js";
 import { createGcodeLogFeature } from "./modules/gcode-log.js";
@@ -723,6 +724,16 @@ const dashboardCamera = mountDashboardCamera({
   setStatusMessage,
   bindButtonAction,
   setTextIfChanged,
+});
+
+const actionCam = mountActionCam({
+  documentRef: document,
+  request,
+  setStatusMessage,
+  bindButtonAction,
+  setTextIfChanged,
+  getReadOnly: () => state.readOnly,
+  getActiveTab: () => state.activeTab,
 });
 
 const filesFeature = createFilesFeature({
@@ -2643,12 +2654,14 @@ function init() {
     },
   });
   dashboardCamera.bindDashboardCameraSwitches();
+  actionCam.bind();
   dashboardView.bindInteractions({ showTab });
   bindAttentionInteractions({ bindButtonAction, showTab, runActiveJobControl, sendControl });
 
   loadUISettings();
   loadAPICapabilities();
   loadDashboardCameras();
+  actionCam.load();
   loadActiveGcode();
   loadJogCapabilities();
   bindBrowserLifecycle();
