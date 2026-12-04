@@ -201,10 +201,34 @@ type Automation struct {
 	lastClipAt  time.Time
 	clipCancel  context.CancelFunc
 	// we started the current capture; never stop the operator's own capture
-	owns   bool
+	owns bool
+	// manual: the operator issued a camera command during this job; the
+	// policy stands aside until the next job starts.
+	manual bool
 	status AutomationStatus
 
 	signal chan struct{}
+}
+
+// OperatorOverride hands the camera to the operator for the rest of the
+// current job: pending clips are dropped, a running clip is cancelled and
+// the policy no longer starts or stops capture until the next job.
+func (a *Automation) OperatorOverride() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.jobActive || !a.policy.Enabled {
+		return
+	}
+	a.manual = true
+	a.wantCapture = false
+	a.pendingClip = ""
+	a.owns = false
+	a.cancelClipLocked()
+	a.status.Phase = "manual"
+	a.eventLocked("operator took manual control for this job")
 }
 
 // AutomationOptions tunes timing for tests.
@@ -341,6 +365,7 @@ func (a *Automation) Observe(st machine.Status) {
 		a.held = false
 		a.nearEndDone = false
 		a.changeClipped = false
+		a.manual = false
 		a.toolChanging = isToolChange(st)
 		a.haveTool = st.Tool != nil
 		if st.Tool != nil {
@@ -365,6 +390,9 @@ func (a *Automation) Observe(st machine.Status) {
 	}
 
 	// Job in progress.
+	if a.manual {
+		return
+	}
 	held := st.State == machine.Hold || st.State == machine.Pause
 	if held != a.held {
 		a.held = held
@@ -562,7 +590,9 @@ func (a *Automation) reconcile(ctx context.Context, p PolicyConfig) error {
 func (a *Automation) setIdlePhase() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.jobActive && a.held {
+	if a.jobActive && a.manual {
+		a.status.Phase = "manual"
+	} else if a.jobActive && a.held {
 		a.status.Phase = "held"
 	} else {
 		a.status.Phase = "idle"

@@ -429,7 +429,7 @@ func (c *Client) MediaList(ctx context.Context) ([]MediaFile, error) {
 // OpenMedia streams one file from the SD card.
 func (c *Client) OpenMedia(ctx context.Context, folder, name string) (io.ReadCloser, int64, error) {
 	if !safeMediaName(folder) || !safeMediaName(name) {
-		return nil, 0, errors.New("invalid media path")
+		return nil, 0, ErrInvalidMediaPath
 	}
 	u := *c.mediaBase
 	u.Path = "/videos/DCIM/" + folder + "/" + name
@@ -447,6 +447,9 @@ func (c *Client) OpenMedia(ctx context.Context, folder, name string) (io.ReadClo
 	}
 	return resp.Body, resp.ContentLength, nil
 }
+
+// ErrInvalidMediaPath rejects folder/file names outside the camera DCIM naming.
+var ErrInvalidMediaPath = errors.New("invalid media path")
 
 // safeMediaName admits the camera's own DCIM folder and file names only.
 func safeMediaName(s string) bool {

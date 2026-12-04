@@ -293,3 +293,25 @@ func TestAutomationWithManagerAndFakeCamera(t *testing.T) {
 	h.send(machine.Status{State: machine.Idle})
 	waitFor(t, func() bool { _, rec := cam.State(); return !rec })
 }
+
+func TestAutomationOperatorOverrideStandsAsideUntilNextJob(t *testing.T) {
+	p := DefaultPolicy()
+	p.ClipAtStart = false
+	h := startAutomation(t, &fakeRecorder{}, &p)
+	h.send(job(machine.Run, 1, 1))
+	h.waitCalls("start:timelapse_video")
+	h.auto.OperatorOverride()
+	h.waitPhase("manual")
+	// Tool change, hold and job end are all ignored while manual.
+	h.send(job(machine.Run, 30, 2))
+	h.send(job(machine.Hold, 31, 2))
+	h.send(job(machine.Run, 98, 2))
+	h.send(machine.Status{State: machine.Idle})
+	time.Sleep(30 * time.Millisecond)
+	if c := h.rec.Calls(); c != "start:timelapse_video" {
+		t.Fatalf("policy acted while manual: %q", c)
+	}
+	// Next job: policy is back.
+	h.send(job(machine.Run, 1, 1))
+	h.waitCalls("start:timelapse_video,start:timelapse_video")
+}

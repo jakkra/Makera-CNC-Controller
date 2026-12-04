@@ -69,6 +69,12 @@ func main() {
 		cameraExternalStatusURL = flag.String("camera-external-status-url", "", "optional fixed ustreamer /state URL to distinguish missing video from a fallback image")
 		cameraExternalMode      = flag.String("camera-external-mode", camera.ExternalModeMJPEG, "external camera mode: mjpeg (continuous stream) or snapshot (periodically refreshed image)")
 		cameraExternalDevice    = flag.String("camera-external-device", "/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_46EAAC8F-video-index0", "V4L2 device path for external camera focus controls")
+		goproEnable             = flag.Bool("gopro-enable", false, "control a GoPro HERO8 action camera (BLE wake + Wi-Fi AP) and record jobs as time-lapse")
+		goproHost               = flag.String("gopro-host", "10.5.5.9", "GoPro gpControl HTTP address on its Wi-Fi access point")
+		goproCredentialsFile    = flag.String("gopro-credentials-file", "", "file whose first line is the GoPro BLE address (enables BLE wake of the camera AP); other lines are ignored")
+		goproBLEWakeCmd         = flag.String("gopro-ble-wake-cmd", "", "optional command (space-separated argv) that enables the GoPro AP instead of the built-in BlueZ client")
+		goproNMConnection       = flag.String("gopro-nm-connection", "gopro-ap", "NetworkManager connection that joins the GoPro access point (holds the AP password)")
+		goproWiFiInterface      = flag.String("gopro-wifi-interface", "", "Wi-Fi interface dedicated to the GoPro access point (e.g. wlp1s0)")
 		usbDevice               = flag.String("usb-device", "", "USB/serial device for -machine-transport=usb (for example /dev/cu.usbserial-...)")
 		usbBaud                 = flag.Int("usb-baud", 115200, "USB serial baud rate")
 		usbResetOnOpen          = flag.Bool("usb-reset-on-open", false, "toggle DTR when opening the USB serial device")
@@ -272,6 +278,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("cannot create service: %v", err)
 	}
+	actionCamMgr, actionCamAuto, err := buildActionCam(actionCamFlags{enable: *goproEnable, host: *goproHost, credentialsFile: *goproCredentialsFile, bleWakeCmd: *goproBLEWakeCmd, nmConnection: *goproNMConnection, wifiInterface: *goproWiFiInterface, dataDir: *dataDir})
+	if err != nil {
+		log.Fatalf("actioncam configuration: %v", err)
+	}
+	if actionCamMgr != nil {
+		statuses, unsubscribe := svc.SubscribeMachineStatus()
+		runActionCam(ctx, actionCamMgr, actionCamAuto, statuses, unsubscribe)
+	}
 	var notificationDispatcher *notifications.Dispatcher
 	if strings.TrimSpace(*notifyNtfyURL) != "" {
 		sender, nerr := notifications.NewNtfySender(*notifyNtfyURL, *notifyNtfyToken)
@@ -344,15 +358,17 @@ func main() {
 	networkInfo := networkinfo.New()
 	go networkInfo.Run(ctx)
 	apiSrv := hardenedAPIServer(*apiAddr, httpauth.Middleware(apiAuthCfg, api.NewWithOptions(svc, api.Options{
-		Jog:            jogMgr,
-		MaxUploadBytes: mib(*apiUploadMB),
-		MaxJSONBytes:   kib(*apiJSONKB),
-		MaxBackupBytes: mib(*apiBackupMB),
-		Notifications:  notificationDispatcher,
-		Camera:         cameraMgr,
-		NetworkStatus:  networkInfo.Status,
-		AllowedHosts:   splitCommaList(*apiAllowedHosts),
-		ReadOnly:       *apiReadOnly,
+		Jog:                 jogMgr,
+		MaxUploadBytes:      mib(*apiUploadMB),
+		MaxJSONBytes:        kib(*apiJSONKB),
+		MaxBackupBytes:      mib(*apiBackupMB),
+		Notifications:       notificationDispatcher,
+		Camera:              cameraMgr,
+		ActionCam:           actionCamMgr,
+		ActionCamAutomation: actionCamAuto,
+		NetworkStatus:       networkInfo.Status,
+		AllowedHosts:        splitCommaList(*apiAllowedHosts),
+		ReadOnly:            *apiReadOnly,
 	}).Handler()))
 	go func() {
 		log.Printf("api: listening on %s", *apiAddr)

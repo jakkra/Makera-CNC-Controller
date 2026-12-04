@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uwin/cnc-proxy/internal/actioncam"
 	"github.com/uwin/cnc-proxy/internal/attention"
 	"github.com/uwin/cnc-proxy/internal/camera"
 	"github.com/uwin/cnc-proxy/internal/gcodelog"
@@ -39,6 +40,8 @@ type Server struct {
 	readOnly       bool
 	allowedHosts   []string
 	camera         *camera.Manager
+	actionCam      *actioncam.Manager
+	actionCamAuto  *actioncam.Automation
 	networkStatus  func() networkinfo.Status
 }
 
@@ -52,6 +55,9 @@ type Options struct {
 	// Camera contains fixed process-start upstreams. Browser requests cannot
 	// select their own camera URL.
 	Camera *camera.Manager
+	// ActionCam is the optional GoPro job recorder and its automation.
+	ActionCam           *actioncam.Manager
+	ActionCamAutomation *actioncam.Automation
 	// NetworkStatus reads cached host metadata; it must never perform machine I/O.
 	NetworkStatus func() networkinfo.Status
 	// AllowedHosts admits exact reverse-proxy Host values in addition to IP
@@ -85,6 +91,8 @@ func NewWithOptions(svc *service.Service, opts Options) *Server {
 		readOnly:       opts.ReadOnly,
 		allowedHosts:   append([]string(nil), opts.AllowedHosts...),
 		camera:         opts.Camera,
+		actionCam:      opts.ActionCam,
+		actionCamAuto:  opts.ActionCamAutomation,
 		networkStatus:  opts.NetworkStatus,
 	}
 }
@@ -101,6 +109,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/camera/external/focus", s.setExternalCameraFocus)
 	mux.HandleFunc("GET /api/camera/external/image", s.externalCameraImage)
 	mux.HandleFunc("PUT /api/camera/external/image", s.setExternalCameraImage)
+	mux.HandleFunc("GET /api/actioncam", s.getActionCam)
+	mux.HandleFunc("POST /api/actioncam/connect", s.postActionCamConnect)
+	mux.HandleFunc("POST /api/actioncam/disconnect", s.postActionCamDisconnect)
+	mux.HandleFunc("POST /api/actioncam/refresh", s.postActionCamRefresh)
+	mux.HandleFunc("POST /api/actioncam/start", s.postActionCamStart)
+	mux.HandleFunc("POST /api/actioncam/stop", s.postActionCamStop)
+	mux.HandleFunc("PUT /api/actioncam/policy", s.putActionCamPolicy)
+	mux.HandleFunc("GET /api/actioncam/media", s.getActionCamMedia)
+	mux.HandleFunc("GET /api/actioncam/media/{folder}/{name}", s.getActionCamMediaFile)
 	mux.HandleFunc("GET /api/capabilities", s.getCapabilities)
 	mux.HandleFunc("GET /api/files", s.getFiles)
 	mux.HandleFunc("POST /api/files", s.postFile)
