@@ -80,5 +80,11 @@ func buildActionCamLive(m *actioncam.Manager) *actioncam.Live {
 		log.Printf("actioncam: ffmpeg not found, GoPro live view is off: %v", err)
 		return nil
 	}
-	return actioncam.NewLive(m, actioncam.LiveConfig{Decoder: actioncam.FFmpegLiveDecoder(ffmpeg, 15, nil)})
+	// The preview stream is not turned like recordings are, so turn it here
+	// while the camera reports it hangs upside down.
+	upsideDown := func() bool {
+		st := m.Snapshot().Camera
+		return st != nil && st.UpsideDown
+	}
+	return actioncam.NewLive(m, actioncam.LiveConfig{Decoder: actioncam.FFmpegLiveDecoder(ffmpeg, 15, upsideDown)})
 }

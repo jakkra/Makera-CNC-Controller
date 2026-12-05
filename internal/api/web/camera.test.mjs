@@ -63,7 +63,7 @@ test("camera loader keeps configured source data and marks configuration loaded 
   assert.equal(camera.dashboardCameraShouldRun(), true);
 });
 
-test("camera interaction binder mounts one listener pair per camera surface", () => {
+test("camera interaction binder mounts one listener set per camera surface", () => {
   const registrations = [];
   const makeRoot = (kind) => ({
     classList: { toggle() {} },
@@ -90,6 +90,7 @@ test("camera interaction binder mounts one listener pair per camera surface", ()
 
   camera.bindDashboardCameraSwitches();
   assert.deepEqual(registrations.map(([kind, type]) => `${kind}:${type}`), [
-    "external:click", "external:keydown", "builtin:click", "builtin:keydown",
+    "external:pointerdown", "external:pointermove", "external:pointerup", "external:pointercancel", "external:click", "external:keydown",
+    "builtin:pointerdown", "builtin:pointermove", "builtin:pointerup", "builtin:pointercancel", "builtin:click", "builtin:keydown",
   ]);
 });

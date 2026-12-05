@@ -355,3 +355,25 @@ test("delete controls are off while the camera records", async () => {
   assert.equal(h.els["actioncam-files-delete"].disabled, true);
   assert.equal(h.els["actioncam-files-all"].disabled, true);
 });
+
+test("job settings save while a slow camera command is still running", async () => {
+  let stored = { ...policy };
+  let releaseConnect;
+  const h = makeHarness((url, opts) => {
+    if (url === "/api/actioncam/refresh") return new Promise((resolve) => { releaseConnect = () => resolve(camState()); });
+    if (url === "/api/actioncam/policy") stored = JSON.parse(opts.body);
+    return camState({ automation: { policy: { ...stored } } });
+  });
+  await h.cam.load();
+  h.click("actioncam-refresh");
+  assert.equal(h.cam.state.pending, "refresh");
+  h.els["actioncam-auto"].checked = false;
+  h.els["actioncam-auto"].dispatch("change");
+  assert.equal(h.els["actioncam-policy-save"].disabled, false);
+  await h.click("actioncam-policy-save");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(stored.enabled, false, "the save reached the server");
+  assert.equal(h.cam.state.policyDirty, false);
+  assert.equal(h.els["actioncam-policy-dirty"].hidden, true);
+  releaseConnect();
+});

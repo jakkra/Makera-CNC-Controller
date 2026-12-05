@@ -205,7 +205,7 @@ export function mountDashboardCamera({
     root?.classList.toggle("is-zoomed", view.zoom > 1);
     if (root && dashboardCameraPrimary() === "external") {
       root.setAttribute("aria-label", view.zoom > 1
-        ? "External camera main view; click to focus the zoomed image or use arrow keys to pan"
+        ? "Main camera view; drag the zoomed picture or use arrow keys to pan"
         : "External camera is the main view");
     }
     setTextIfChanged(value, view.zoom.toFixed(view.zoom % 1 ? 1 : 0) + "×");
@@ -227,17 +227,16 @@ export function mountDashboardCamera({
     setDashboardExternalCameraView({ ...view, zoom: EXTERNAL_CAMERA_ZOOM_LEVELS[index] });
   }
 
-  function focusDashboardExternalCamera(clientX, clientY) {
-    const root = document.getElementById("dashboard-external-camera");
-    const view = normalizeDashboardExternalCameraView(state.dashboardExternalCameraView);
-    const rect = root?.getBoundingClientRect?.();
-    if (!root || view.zoom <= 1 || !rect || rect.width <= 0 || rect.height <= 0) return false;
+  // dragDashboardExternalCamera moves the zoomed picture with the pointer:
+  // dragging by dx pixels shifts the scale origin by dx / ((zoom - 1) * width).
+  function dragDashboardExternalCamera(start, dx, dy) {
+    const { view, width, height } = start;
+    if (view.zoom <= 1 || width <= 0 || height <= 0) return;
     setDashboardExternalCameraView({
       ...view,
-      x: ((clientX - rect.left) / rect.width) * 100,
-      y: ((clientY - rect.top) / rect.height) * 100,
+      x: view.x - (dx / width) * 100 / (view.zoom - 1),
+      y: view.y - (dy / height) * 100 / (view.zoom - 1),
     });
-    return true;
   }
 
   function panDashboardExternalCamera(dx, dy) {
@@ -458,7 +457,7 @@ export function mountDashboardCamera({
       root.setAttribute("aria-pressed", String(isPrimary));
       const externalZoomed = kind === "external" && isPrimary && state.dashboardExternalCameraView.zoom > 1;
       root.setAttribute("aria-label", externalZoomed
-        ? "External camera main view; click to focus the zoomed image or use arrow keys to pan"
+        ? "Main camera view; drag the zoomed picture or use arrow keys to pan"
         : (isPrimary
           ? `${kind === "external" ? "External" : "Z1"} camera is the main view`
           : `Make ${kind === "external" ? "external" : "Z1"} camera the main view`));
@@ -679,8 +678,45 @@ export function mountDashboardCamera({
       const root = document.getElementById(`dashboard-${kind}-camera`);
       if (!root) continue;
       const select = () => setDashboardCameraPrimary(kind);
+      const zoomedMain = () => kind === "external" && dashboardCameraPrimary() === "external" && state.dashboardExternalCameraView.zoom > 1;
+      let drag = null;
+      let dragged = false;
+      root.addEventListener("pointerdown", (event) => {
+        if (!zoomedMain() || (event.button !== undefined && event.button !== 0)) return;
+        const rect = root.getBoundingClientRect?.();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return;
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
+          view: normalizeDashboardExternalCameraView(state.dashboardExternalCameraView), width: rect.width, height: rect.height };
+        dragged = false;
+        try { root.setPointerCapture?.(event.pointerId); } catch { /* capture is optional */ }
+      });
+      root.addEventListener("pointermove", (event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+        if (!drag.moved) root.classList.toggle("is-dragging", true);
+        drag.moved = true;
+        event.preventDefault?.();
+        dragDashboardExternalCamera(drag, dx, dy);
+      });
+      const endDrag = (event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        dragged = drag.moved;
+        drag = null;
+        root.classList.toggle("is-dragging", false);
+      };
+      root.addEventListener("pointerup", endDrag);
+      root.addEventListener("pointercancel", endDrag);
       root.addEventListener("click", (event) => {
-        if (kind === "external" && dashboardCameraPrimary() === "external" && focusDashboardExternalCamera(event.clientX, event.clientY)) return;
+        if (dragged) {
+          dragged = false;
+          event.preventDefault?.();
+          return;
+        }
+        // A tap on the zoomed main picture does nothing: it is moved by
+        // dragging, so a stray tap must not make it jump.
+        if (zoomedMain()) return;
         select();
       });
       root.addEventListener("keydown", (event) => {

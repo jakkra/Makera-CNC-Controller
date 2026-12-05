@@ -76,3 +76,43 @@ test("choosing the GoPro streams its live view and falls back to the webcam whil
   assert.match(image.src, /api\/camera\/external/);
   assert.equal(stored.get("sensei.dashboard.main-camera-source"), "external");
 });
+
+test("the zoomed main picture moves by dragging and a tap does not make it jump", async () => {
+  const listeners = new Map();
+  const classes = new Set();
+  const root = {
+    dataset: {}, style: { setProperty() {} }, tabIndex: 0, setAttribute() {},
+    classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }, contains: (name) => classes.has(name) },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
+    setPointerCapture() {},
+  };
+  const frame = { style: { values: {}, setProperty(k, v) { this.values[k] = v; } } };
+  const nodes = new Map([["dashboard-external-camera", root], ["dashboard-external-camera-frame", frame]]);
+  const stored = new Map([["cnc-proxy.external-camera-view.v1", JSON.stringify({ zoom: 2, x: 50, y: 50 })]]);
+  const feature = mountDashboardCamera({
+    getActiveTab: () => "files", getReadOnly: () => false,
+    documentRef: { hidden: false, getElementById: (id) => nodes.get(id) || null, querySelector: () => null },
+    windowRef: { location: { href: "http://sensei.local/" }, localStorage: { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) } },
+    setTextIfChanged() {}, setStatusMessage() {}, bindButtonAction() {},
+    request: async () => ({ json: async () => ({ external: webcam, builtin: { configured: true }, gopro: { configured: false } }) }),
+  });
+  await feature.loadDashboardCameras();
+  feature.bindDashboardCameraSwitches();
+  const view = () => JSON.parse(stored.get("cnc-proxy.external-camera-view.v1"));
+  // A tap without movement keeps the view where it is.
+  listeners.get("pointerdown")({ pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+  listeners.get("pointerup")({ pointerId: 1 });
+  listeners.get("click")({ clientX: 100, clientY: 100 });
+  assert.deepEqual(view(), { zoom: 2, x: 50, y: 50 });
+  // Dragging 40 px right at 2x zoom on a 400 px picture moves the origin 10% left.
+  listeners.get("pointerdown")({ pointerId: 2, button: 0, clientX: 100, clientY: 100 });
+  listeners.get("pointermove")({ pointerId: 2, clientX: 140, clientY: 70, preventDefault() {} });
+  assert.equal(view().x, 40);
+  assert.equal(view().y, 60);
+  assert.equal(classes.has("is-dragging"), true);
+  listeners.get("pointerup")({ pointerId: 2 });
+  assert.equal(classes.has("is-dragging"), false);
+  listeners.get("click")({ preventDefault() {} });
+  assert.equal(view().x, 40, "the click that ends a drag changes nothing");
+});

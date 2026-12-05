@@ -57,6 +57,9 @@ const (
 	statusBatteryPercent   = "70"
 	statusSystemReady      = "82"
 	statusFlatMode         = "89"
+	// statusOrientation is how the camera hangs: 0 upright, 1 upside down,
+	// 2 and 3 on its sides.
+	statusOrientation = "86"
 
 	settingTimelapseVideoInterval = "5"
 	settingTimelapsePhotoInterval = "30"
@@ -142,6 +145,9 @@ type CameraStatus struct {
 	RemainingPhotos        int     `json:"remaining_photos"`
 	TimelapseVideoInterval float64 `json:"timelapse_video_interval_seconds"`
 	TimelapsePhotoInterval float64 `json:"timelapse_photo_interval_seconds"`
+	// UpsideDown is set while the camera hangs upside down. Recordings carry
+	// a rotation flag for this; the live preview does not.
+	UpsideDown bool `json:"upside_down,omitempty"`
 }
 
 // Busy reports whether the camera is capturing or still finalizing a file.
@@ -298,6 +304,9 @@ func parseStatus(body []byte) (CameraStatus, error) {
 		st.Hot = true
 	}
 	st.SDStatus, _ = num(raw.Status, statusSDStatus)
+	if v, _ := num(raw.Status, statusOrientation); v == 1 {
+		st.UpsideDown = true
+	}
 	if kb, ok := num(raw.Status, statusRemainingSpaceKB); ok {
 		st.RemainingSpaceMB = kb / 1000
 	}

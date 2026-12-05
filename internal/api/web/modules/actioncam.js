@@ -281,6 +281,9 @@ export function mountActionCam({
     manualInterval: 1,
     policyDraft: null,
     policyDirty: false,
+    // Saving job settings touches no camera, so it runs beside a camera
+    // command instead of waiting for it.
+    policySaving: false,
     timer: null,
     lastError: "",
     optionsBuilt: false,
@@ -655,7 +658,7 @@ export function mountActionCam({
     const p = state.policyDraft;
     if (!p) return;
     setTextIfChanged($("actioncam-job-summary"), actionCamPolicySummary(state.data?.automation?.policy));
-    const disabled = readOnly || state.pending === "policy";
+    const disabled = readOnly || state.policySaving;
     const auto = $("actioncam-auto");
     if (auto) { auto.checked = !!p.enabled; auto.disabled = disabled; }
     for (const button of document.querySelectorAll("[data-actioncam-policy-mode]")) {
@@ -691,13 +694,15 @@ export function mountActionCam({
     const save = $("actioncam-policy-save");
     if (save) {
       save.disabled = disabled || !state.policyDirty;
-      setBusy(save, state.pending === "policy");
+      setBusy(save, state.policySaving);
     }
   }
 
   async function runAction(name, url, opts, verify, pendingText) {
-    if (state.pending) return;
-    state.pending = name;
+    const isPolicy = name === "policy";
+    if (isPolicy ? state.policySaving : state.pending) return;
+    if (isPolicy) state.policySaving = true;
+    else state.pending = name;
     render();
     setStatusMessage(STATUS_KEY, pendingText);
     try {
@@ -710,8 +715,9 @@ export function mountActionCam({
     } catch (error) {
       setStatusMessage(STATUS_KEY, `GoPro ${name} failed: ${error?.message || "no response"}.`, "error", { force: true });
     } finally {
-      state.pending = "";
-      if (name === "policy" && !state.policyDirty && state.data?.automation?.policy) {
+      if (isPolicy) state.policySaving = false;
+      else state.pending = "";
+      if (isPolicy && !state.policyDirty && state.data?.automation?.policy) {
         state.policyDraft = { ...state.data.automation.policy };
       }
       render();
