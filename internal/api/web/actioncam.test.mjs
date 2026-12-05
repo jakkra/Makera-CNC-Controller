@@ -80,6 +80,8 @@ test("readout formats camera state for the panel", () => {
   const r = actionCamReadout(camState({ camera: { camera: { mode: "timelapse_video", recording: true, recording_seconds: 75, battery_percent: 30, hot: true,
     remaining_space_mb: 2500, remaining_video_seconds: 3700, timelapse_video_interval_seconds: 0.5 } } }));
   assert.equal(r.link, "Online");
+  assert.equal(actionCamReadout(camState({ camera: { transport: "usb" } })).link, "Online · USB");
+  assert.equal(actionCamReadout(camState({ camera: { transport: "wifi" } })).link, "Online · Wi-Fi");
   assert.equal(r.mode, "Time-lapse video · 0.5 s");
   assert.equal(r.recording, "Recording 1:15");
   assert.equal(r.battery, "30% · hot");

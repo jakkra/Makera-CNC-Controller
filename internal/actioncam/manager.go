@@ -24,12 +24,22 @@ const (
 	LinkOffline    = "offline"    // keeping the link up, last attempt failed
 )
 
+// Transports reported in Snapshot.Transport while online.
+const (
+	TransportUSB  = "usb"
+	TransportWiFi = "wifi"
+)
+
 // Config wires a Manager. Host is fixed at process start.
 type Config struct {
 	Host       string
 	HTTPClient *http.Client
 	Waker      Waker  // nil: no BLE wake
 	Joiner     Joiner // nil: assume the host is already on the camera AP
+	// USBDiscover lists gpControl addresses of cameras attached over USB
+	// (see DiscoverUSBHosts). A camera answering there is used before the
+	// Wi-Fi path. nil disables USB.
+	USBDiscover func() []string
 	// PollInterval is the keep-alive status poll period (default 5s).
 	PollInterval time.Duration
 	// SettleStep is the poll period while waiting for a mode or shutter
@@ -48,6 +58,7 @@ type Snapshot struct {
 	Configured      bool          `json:"configured"`
 	Enabled         bool          `json:"enabled"`
 	Link            string        `json:"link"`
+	Transport       string        `json:"transport,omitempty"` // usb or wifi while online
 	Action          string        `json:"action,omitempty"`
 	Info            *Info         `json:"info,omitempty"`
 	Camera          *CameraStatus `json:"camera,omitempty"`
@@ -55,6 +66,7 @@ type Snapshot struct {
 	LastError       string        `json:"last_error,omitempty"`
 	BLEConfigured   bool          `json:"ble_configured"`
 	WiFiConfigured  bool          `json:"wifi_configured"`
+	USBConfigured   bool          `json:"usb_configured"`
 	IntervalChoices []float64     `json:"interval_choices"`
 }
 
@@ -71,15 +83,18 @@ type CaptureRequest struct {
 
 // Manager owns the camera link and serializes every camera command.
 type Manager struct {
-	cfg    Config
-	client *Client
+	cfg  Config
+	wifi *Client
 
 	cmdMu sync.Mutex // one camera command (or poll) at a time
 
-	mu       sync.Mutex
-	snap     Snapshot
-	online   bool
-	failures int
+	mu        sync.Mutex
+	client    *Client // active path: wifi or a USB client
+	transport string  // transport of client
+	usb       map[string]*Client
+	snap      Snapshot
+	online    bool
+	failures  int
 	// recStart is when a poll first saw the current capture; time-lapse
 	// modes report no progress counter (status 13 stays 0).
 	recStart time.Time
@@ -108,12 +123,13 @@ func New(cfg Config) (*Manager, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	m := &Manager{cfg: cfg, client: client}
+	m := &Manager{cfg: cfg, wifi: client, client: client, transport: TransportWiFi, usb: map[string]*Client{}}
 	m.snap = Snapshot{
 		Configured:      true,
 		Link:            LinkIdle,
 		BLEConfigured:   cfg.Waker != nil,
 		WiFiConfigured:  cfg.Joiner != nil,
+		USBConfigured:   cfg.USBDiscover != nil,
 		IntervalChoices: IntervalChoices(),
 	}
 	return m, nil
@@ -250,7 +266,7 @@ func (m *Manager) Disconnect() {
 	m.mu.Lock()
 	m.online = false
 	m.mu.Unlock()
-	m.update(func(s *Snapshot) { s.Enabled = false; s.Link = LinkIdle; s.Action = "" })
+	m.update(func(s *Snapshot) { s.Enabled = false; s.Link = LinkIdle; s.Transport = ""; s.Action = "" })
 }
 
 func (m *Manager) setAction(action string) {
@@ -267,11 +283,23 @@ func (m *Manager) recordError(err error) {
 	})
 }
 
-// pollLocked reads status once and caches it.
+// cli returns the client of the active path.
+func (m *Manager) cli() *Client {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.client
+}
+
+// pollLocked reads status once over the active path and caches it.
 func (m *Manager) pollLocked(ctx context.Context) (CameraStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	return m.pollWithLocked(ctx, m.cli(), 4*time.Second)
+}
+
+// pollWithLocked reads status over c; only a successful read is cached.
+func (m *Manager) pollWithLocked(ctx context.Context, c *Client, timeout time.Duration) (CameraStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	st, err := m.client.Status(ctx)
+	st, err := c.Status(ctx)
 	if err != nil {
 		return CameraStatus{}, err
 	}
@@ -297,24 +325,27 @@ func (m *Manager) pollLocked(ctx context.Context) (CameraStatus, error) {
 	return st, nil
 }
 
-// ensureOnlineLocked verifies the camera answers, escalating through Wi-Fi
-// join and BLE wake.
+// ensureOnlineLocked verifies the camera answers: over USB when a camera is
+// attached there, otherwise over Wi-Fi, escalating through Wi-Fi join and
+// BLE wake. A USB camera is picked up (and dropped) on the next call.
 func (m *Manager) ensureOnlineLocked(ctx context.Context) error {
+	if c := m.findUSBLocked(ctx); c != nil {
+		m.markOnlineLocked(ctx, c, TransportUSB)
+		return nil
+	}
+	m.mu.Lock()
+	if m.transport != TransportWiFi {
+		m.client, m.transport, m.online = m.wifi, TransportWiFi, false
+	}
+	m.mu.Unlock()
 	if _, err := m.pollLocked(ctx); err == nil {
-		m.mu.Lock()
-		fresh := !m.online
-		m.online = true
-		m.mu.Unlock()
-		if fresh {
-			m.onFreshLinkLocked(ctx)
-		}
-		m.recordError(nil)
+		m.markOnlineLocked(ctx, m.wifi, TransportWiFi)
 		return nil
 	}
 	m.mu.Lock()
 	m.online = false
 	m.mu.Unlock()
-	m.update(func(s *Snapshot) { s.Link = LinkConnecting; s.Action = "connecting" })
+	m.update(func(s *Snapshot) { s.Link = LinkConnecting; s.Transport = ""; s.Action = "connecting" })
 	defer m.setAction("")
 
 	err := m.reconnectLocked(ctx)
@@ -323,12 +354,48 @@ func (m *Manager) ensureOnlineLocked(ctx context.Context) error {
 		m.recordError(err)
 		return err
 	}
-	m.mu.Lock()
-	m.online = true
-	m.mu.Unlock()
-	m.onFreshLinkLocked(ctx)
-	m.recordError(nil)
+	m.markOnlineLocked(ctx, m.wifi, TransportWiFi)
 	return nil
+}
+
+// findUSBLocked returns a client for a USB-attached camera that answers a
+// status read (which also caches that status), or nil.
+func (m *Manager) findUSBLocked(ctx context.Context) *Client {
+	if m.cfg.USBDiscover == nil {
+		return nil
+	}
+	for _, host := range m.cfg.USBDiscover() {
+		m.mu.Lock()
+		c := m.usb[host]
+		m.mu.Unlock()
+		if c == nil {
+			var err error
+			if c, err = NewClient(host, m.cfg.HTTPClient); err != nil {
+				continue
+			}
+			m.mu.Lock()
+			m.usb[host] = c
+			m.mu.Unlock()
+		}
+		if _, err := m.pollWithLocked(ctx, c, 2*time.Second); err == nil {
+			return c
+		}
+	}
+	return nil
+}
+
+// markOnlineLocked makes c the active path. A new link or a change of path
+// refreshes identity and clock.
+func (m *Manager) markOnlineLocked(ctx context.Context, c *Client, transport string) {
+	m.mu.Lock()
+	fresh := !m.online || m.client != c
+	m.client, m.transport, m.online = c, transport, true
+	m.mu.Unlock()
+	m.update(func(s *Snapshot) { s.Transport = transport })
+	if fresh {
+		m.onFreshLinkLocked(ctx)
+	}
+	m.recordError(nil)
 }
 
 func (m *Manager) reconnectLocked(ctx context.Context) error {
@@ -400,13 +467,17 @@ func (m *Manager) waitReachableLocked(ctx context.Context, timeout time.Duration
 func (m *Manager) onFreshLinkLocked(ctx context.Context) {
 	ictx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	if info, err := m.client.Info(ictx); err == nil {
+	c := m.cli()
+	if info, err := c.Info(ictx); err == nil {
 		m.update(func(s *Snapshot) { s.Info = &info })
 	}
 	if st := m.Snapshot().Camera; st != nil && st.Busy() {
-		return // never touch the clock mid-capture
+		return // never touch the clock (or webcam mode) mid-capture
 	}
-	_ = m.client.SetDateTime(ictx, m.cfg.Now())
+	if m.Snapshot().Transport == TransportUSB {
+		_ = c.WebcamExit(ictx)
+	}
+	_ = c.SetDateTime(ictx, m.cfg.Now())
 }
 
 // Refresh polls the camera now (for an explicit UI refresh).
@@ -456,7 +527,7 @@ func (m *Manager) startLocked(ctx context.Context, req CaptureRequest) error {
 		return err
 	}
 	if st.Mode != req.Mode {
-		if err := m.client.SelectMode(ctx, req.Mode); err != nil {
+		if err := m.cli().SelectMode(ctx, req.Mode); err != nil {
 			return err
 		}
 		if st, err = m.waitLocked(ctx, "mode change", func(s CameraStatus) bool { return s.Mode == req.Mode && s.Ready }); err != nil {
@@ -469,13 +540,26 @@ func (m *Manager) startLocked(ctx context.Context, req CaptureRequest) error {
 			current = st.TimelapsePhotoInterval
 		}
 		if current != req.IntervalSeconds {
-			if err := m.client.SetInterval(ctx, req.Mode, req.IntervalSeconds); err != nil {
+			if err := m.cli().SetInterval(ctx, req.Mode, req.IntervalSeconds); err != nil {
 				return err
 			}
 		}
 	}
-	if err := m.client.Shutter(ctx, true); err != nil {
-		return err
+	if err := m.cli().Shutter(ctx, true); err != nil {
+		// Over USB a webcam preview opened since the link came up blocks
+		// the shutter; leave webcam mode and try once more.
+		if m.Snapshot().Transport != TransportUSB {
+			return err
+		}
+		if m.cli().WebcamExit(ctx) != nil {
+			return err
+		}
+		if !sleepCtx(ctx, time.Second) {
+			return ctx.Err()
+		}
+		if err := m.cli().Shutter(ctx, true); err != nil {
+			return err
+		}
 	}
 	_, err = m.waitLocked(ctx, "capture start", func(s CameraStatus) bool { return s.Recording })
 	return err
@@ -505,7 +589,7 @@ func (m *Manager) stopIfBusyLocked(ctx context.Context) (CameraStatus, error) {
 		return st, err
 	}
 	if st.Recording {
-		if err := m.client.Shutter(ctx, false); err != nil {
+		if err := m.cli().Shutter(ctx, false); err != nil {
 			return st, err
 		}
 	}
@@ -546,7 +630,7 @@ func (m *Manager) MediaList(ctx context.Context) ([]MediaFile, error) {
 	if !m.Snapshot().Enabled {
 		return nil, errors.New("action camera is not connected")
 	}
-	return m.client.MediaList(ctx)
+	return m.cli().MediaList(ctx)
 }
 
 // OpenMedia streams one SD card file. It does not take the command lock:
@@ -555,7 +639,7 @@ func (m *Manager) OpenMedia(ctx context.Context, folder, name string) (io.ReadCl
 	if m == nil {
 		return nil, 0, ErrNotConfigured
 	}
-	return m.client.OpenMedia(ctx, folder, name)
+	return m.cli().OpenMedia(ctx, folder, name)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

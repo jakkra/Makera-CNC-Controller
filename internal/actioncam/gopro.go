@@ -247,7 +247,7 @@ func parseStatus(body []byte) (CameraStatus, error) {
 		Status   map[string]json.RawMessage `json:"status"`
 		Settings map[string]json.RawMessage `json:"settings"`
 	}
-	if err := json.Unmarshal(body, &raw); err != nil {
+	if err := json.Unmarshal(stripControlBytes(body), &raw); err != nil {
 		return CameraStatus{}, fmt.Errorf("camera status: %w", err)
 	}
 	if len(raw.Status) == 0 {
@@ -307,6 +307,33 @@ func parseStatus(body []byte) (CameraStatus, error) {
 		}
 	}
 	return st, nil
+}
+
+// stripControlBytes blanks raw control bytes, which JSON forbids inside
+// strings. HERO8 Labs firmware has served them in status 29/30 (SSID
+// fields) over USB (seen 2026-12-05); the numeric fields Sensei reads are
+// unaffected.
+func stripControlBytes(body []byte) []byte {
+	var out []byte
+	for i, b := range body {
+		if b < 0x20 && b != '\n' && b != '\r' && b != '\t' {
+			if out == nil {
+				out = append([]byte(nil), body...)
+			}
+			out[i] = ' '
+		}
+	}
+	if out == nil {
+		return body
+	}
+	return out
+}
+
+// WebcamExit leaves USB webcam mode. While the webcam preview has been
+// used, HERO8 answers the shutter with HTTP 500 until this is called
+// (verified 2026-12-05); outside webcam mode it is a no-op.
+func (c *Client) WebcamExit(ctx context.Context) error {
+	return c.command(ctx, "/gp/gpWebcam/EXIT", nil)
 }
 
 // Shutter starts (true) or stops (false) capture in the current mode.

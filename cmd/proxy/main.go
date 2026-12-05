@@ -75,6 +75,7 @@ func main() {
 		goproBLEWakeCmd         = flag.String("gopro-ble-wake-cmd", "", "optional command (space-separated argv) that enables the GoPro AP instead of the built-in BlueZ client")
 		goproNMConnection       = flag.String("gopro-nm-connection", "gopro-ap", "NetworkManager connection that joins the GoPro access point (holds the AP password)")
 		goproWiFiInterface      = flag.String("gopro-wifi-interface", "", "Wi-Fi interface dedicated to the GoPro access point (e.g. wlp1s0)")
+		goproUSB                = flag.Bool("gopro-usb", true, "also reach the GoPro over USB when it is plugged in (preferred over Wi-Fi while it answers there)")
 		usbDevice               = flag.String("usb-device", "", "USB/serial device for -machine-transport=usb (for example /dev/cu.usbserial-...)")
 		usbBaud                 = flag.Int("usb-baud", 115200, "USB serial baud rate")
 		usbResetOnOpen          = flag.Bool("usb-reset-on-open", false, "toggle DTR when opening the USB serial device")
@@ -278,7 +279,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("cannot create service: %v", err)
 	}
-	actionCamMgr, actionCamAuto, err := buildActionCam(actionCamFlags{enable: *goproEnable, host: *goproHost, credentialsFile: *goproCredentialsFile, bleWakeCmd: *goproBLEWakeCmd, nmConnection: *goproNMConnection, wifiInterface: *goproWiFiInterface, dataDir: *dataDir})
+	actionCamMgr, actionCamAuto, err := buildActionCam(actionCamFlags{enable: *goproEnable, host: *goproHost, credentialsFile: *goproCredentialsFile, bleWakeCmd: *goproBLEWakeCmd, nmConnection: *goproNMConnection, wifiInterface: *goproWiFiInterface, usb: *goproUSB, dataDir: *dataDir})
 	if err != nil {
 		log.Fatalf("actioncam configuration: %v", err)
 	}

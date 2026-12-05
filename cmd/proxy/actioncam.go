@@ -20,6 +20,7 @@ type actionCamFlags struct {
 	bleWakeCmd      string
 	nmConnection    string
 	wifiInterface   string
+	usb             bool
 	dataDir         string
 }
 
@@ -39,6 +40,9 @@ func buildActionCam(f actionCamFlags) (*actioncam.Manager, *actioncam.Automation
 	if strings.TrimSpace(f.nmConnection) != "" {
 		cfg.Joiner = &actioncam.NMCLIJoiner{Connection: f.nmConnection, Interface: f.wifiInterface}
 	}
+	if f.usb {
+		cfg.USBDiscover = actioncam.DiscoverUSBHosts
+	}
 	mgr, err := actioncam.New(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -47,7 +51,7 @@ func buildActionCam(f actionCamFlags) (*actioncam.Manager, *actioncam.Automation
 	if st := auto.Status(); st.LastError != "" {
 		log.Printf("actioncam: %s (using defaults)", st.LastError)
 	}
-	log.Printf("actioncam: GoPro at %s, BLE wake=%t, Wi-Fi join=%t, automation=%t", f.host, cfg.Waker != nil, cfg.Joiner != nil, auto.Policy().Enabled)
+	log.Printf("actioncam: GoPro at %s, USB=%t, BLE wake=%t, Wi-Fi join=%t, automation=%t", f.host, f.usb, cfg.Waker != nil, cfg.Joiner != nil, auto.Policy().Enabled)
 	return mgr, auto, nil
 }
 

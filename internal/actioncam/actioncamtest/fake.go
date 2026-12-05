@@ -15,6 +15,8 @@ import (
 // Camera is a fake HERO8. Zero value is not usable; call New.
 type Camera struct {
 	Server *httptest.Server
+	// USB serves the same camera, as a second path (see StartUSB).
+	USB *httptest.Server
 
 	mu         sync.Mutex
 	flatMode   int
@@ -25,6 +27,8 @@ type Camera struct {
 	tlvOption  int
 	tlpSeconds int
 	down       bool
+	usbDown    bool
+	webcam     bool // USB webcam mode: shutter answers 500 until EXIT
 	requests   []string
 	dateTime   string
 	media      []MediaEntry
@@ -43,31 +47,49 @@ type MediaEntry struct {
 // New starts a fake camera in time-lapse photo mode, idle, 44% battery.
 func New() *Camera {
 	c := &Camera{flatMode: 20, battery: 44, spaceKB: 14_945_896, tlvOption: 1, tlpSeconds: 5, EncodePolls: 1}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/gp/gpControl/info", c.handle(c.info))
-	mux.HandleFunc("/gp/gpControl/status", c.handle(c.status))
-	mux.HandleFunc("/gp/gpControl/command/shutter", c.handle(c.shutter))
-	mux.HandleFunc("/gp/gpControl/command/set_mode", c.handle(c.setMode))
-	mux.HandleFunc("/gp/gpControl/command/sub_mode", c.handle(c.subMode))
-	mux.HandleFunc("/gp/gpControl/command/setup/date_time", c.handle(c.setDateTime))
-	mux.HandleFunc("/gp/gpControl/setting/", c.handle(c.setting))
-	mux.HandleFunc("/gp/gpMediaList", c.handle(c.mediaList))
-	mux.HandleFunc("/videos/DCIM/", c.handle(c.mediaFile))
-	c.Server = httptest.NewServer(mux)
+	c.Server = httptest.NewServer(c.mux(func() bool { return c.down }))
 	return c
 }
 
-// Close stops the server.
-func (c *Camera) Close() { c.Server.Close() }
+// StartUSB serves the same camera on a second address, like a HERO8 that is
+// also attached over USB, and returns that address.
+func (c *Camera) StartUSB() string {
+	c.USB = httptest.NewServer(c.mux(func() bool { return c.usbDown }))
+	return c.USB.URL
+}
+
+func (c *Camera) mux(down func() bool) *http.ServeMux {
+	h := func(fn func(http.ResponseWriter, *http.Request)) http.HandlerFunc { return c.handle(down, fn) }
+	mux := http.NewServeMux()
+	mux.HandleFunc("/gp/gpControl/info", h(c.info))
+	mux.HandleFunc("/gp/gpControl/status", h(c.status))
+	mux.HandleFunc("/gp/gpControl/command/shutter", h(c.shutter))
+	mux.HandleFunc("/gp/gpControl/command/set_mode", h(c.setMode))
+	mux.HandleFunc("/gp/gpControl/command/sub_mode", h(c.subMode))
+	mux.HandleFunc("/gp/gpControl/command/setup/date_time", h(c.setDateTime))
+	mux.HandleFunc("/gp/gpControl/setting/", h(c.setting))
+	mux.HandleFunc("/gp/gpWebcam/", h(c.webcamCmd))
+	mux.HandleFunc("/gp/gpMediaList", h(c.mediaList))
+	mux.HandleFunc("/videos/DCIM/", h(c.mediaFile))
+	return mux
+}
+
+// Close stops the servers.
+func (c *Camera) Close() {
+	c.Server.Close()
+	if c.USB != nil {
+		c.USB.Close()
+	}
+}
 
 // Host is the host:port to configure the client with. The fake serves
 // media on the same port, so tests pass the full URL.
 func (c *Camera) Host() string { return c.Server.URL }
 
-func (c *Camera) handle(fn func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+func (c *Camera) handle(isDown func() bool, fn func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
-		down := c.down
+		down := isDown()
 		c.requests = append(c.requests, r.URL.Path+"?"+r.URL.RawQuery)
 		c.mu.Unlock()
 		if down {
@@ -81,6 +103,25 @@ func (c *Camera) handle(fn func(http.ResponseWriter, *http.Request)) http.Handle
 			return
 		}
 		fn(w, r)
+	}
+}
+
+// webcamCmd mirrors the HERO8 USB webcam endpoints: PREVIEW enters webcam
+// mode, which makes the shutter fail with HTTP 500 until EXIT.
+func (c *Camera) webcamCmd(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch strings.TrimPrefix(r.URL.Path, "/gp/gpWebcam/") {
+	case "PREVIEW", "START":
+		c.webcam = true
+		fmt.Fprint(w, `{"status":3,"error":0}`)
+	case "EXIT":
+		c.webcam = false
+		fmt.Fprint(w, `{"status":1,"error":0}`)
+	case "STOP", "STATUS":
+		fmt.Fprint(w, `{"status":1,"error":0}`)
+	default:
+		http.NotFound(w, r)
 	}
 }
 
@@ -110,6 +151,10 @@ func (c *Camera) status(w http.ResponseWriter, _ *http.Request) {
 func (c *Camera) shutter(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.webcam {
+		http.Error(w, "500 Internal Server Error", http.StatusInternalServerError)
+		return
+	}
 	switch r.URL.Query().Get("p") {
 	case "1":
 		c.recording = true
@@ -201,6 +246,12 @@ func (c *Camera) mediaFile(w http.ResponseWriter, r *http.Request) {
 
 // SetDown makes every request fail at the connection level.
 func (c *Camera) SetDown(down bool) { c.mu.Lock(); c.down = down; c.mu.Unlock() }
+
+// SetUSBDown makes every request on the USB path fail (cable pulled).
+func (c *Camera) SetUSBDown(down bool) { c.mu.Lock(); c.usbDown = down; c.mu.Unlock() }
+
+// SetWebcam puts the camera in (or out of) USB webcam mode.
+func (c *Camera) SetWebcam(on bool) { c.mu.Lock(); c.webcam = on; c.mu.Unlock() }
 
 // SetBattery sets the reported battery percentage.
 func (c *Camera) SetBattery(p int) { c.mu.Lock(); c.battery = p; c.mu.Unlock() }

@@ -282,3 +282,53 @@ func lastLine(out []byte) string {
 	}
 	return string(out)
 }
+
+// DiscoverUSBHosts returns the gpControl address of every GoPro reachable
+// over USB. A HERO8 on USB is a CDC Ethernet device that hands the host an
+// address in 172.2X.1YZ.0/24 (X, Y, Z from the camera serial) and serves
+// gpControl on .51:8080 of that subnet. Only local interface addresses are
+// inspected; nothing is sent on the network.
+func DiscoverUSBHosts() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var addrs []net.Addr
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		a, err := ifc.Addrs()
+		if err == nil {
+			addrs = append(addrs, a...)
+		}
+	}
+	return usbHostsFromAddrs(addrs)
+}
+
+func usbHostsFromAddrs(addrs []net.Addr) []string {
+	var hosts []string
+	seen := map[string]bool{}
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipn.IP.To4()
+		if ip == nil {
+			continue
+		}
+		if ones, bits := ipn.Mask.Size(); ones != 24 || bits != 32 {
+			continue
+		}
+		if ip[0] != 172 || ip[1] < 20 || ip[1] > 29 || ip[2] < 100 || ip[3] == 51 {
+			continue
+		}
+		h := fmt.Sprintf("%d.%d.%d.51:8080", ip[0], ip[1], ip[2])
+		if !seen[h] {
+			seen[h] = true
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts
+}

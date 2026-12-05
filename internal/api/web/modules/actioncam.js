@@ -37,7 +37,7 @@ export function actionCamReadout(data) {
   const snap = data?.camera || {};
   const cam = snap.camera || null;
   const linkText = {
-    online: "Online",
+    online: { usb: "Online · USB", wifi: "Online · Wi-Fi" }[snap.transport] || "Online",
     connecting: snap.action === "waking" ? "Waking camera" : "Connecting",
     offline: "Offline",
     idle: "Not connected",
@@ -306,7 +306,7 @@ export function mountActionCam({
     } else {
       runAction("connect", "/api/actioncam/connect", post,
         (d) => (d.camera?.link === "online"
-          ? [true, `Action camera connected · battery ${d.camera.camera?.battery_percent ?? "?"}%.`]
+          ? [true, `Action camera connected over ${d.camera.transport === "usb" ? "USB" : "Wi-Fi"} · battery ${d.camera.camera?.battery_percent ?? "?"}%.`]
           : [false, "Action camera did not come online."]),
         "Connecting to action camera (may wake it over Bluetooth)…");
     }
