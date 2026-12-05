@@ -42,6 +42,7 @@ type Server struct {
 	camera         *camera.Manager
 	actionCam      *actioncam.Manager
 	actionCamAuto  *actioncam.Automation
+	actionCamLive  *actioncam.Live
 	networkStatus  func() networkinfo.Status
 }
 
@@ -58,6 +59,8 @@ type Options struct {
 	// ActionCam is the optional GoPro job recorder and its automation.
 	ActionCam           *actioncam.Manager
 	ActionCamAutomation *actioncam.Automation
+	// ActionCamLive serves the GoPro preview stream as MJPEG (nil: off).
+	ActionCamLive *actioncam.Live
 	// NetworkStatus reads cached host metadata; it must never perform machine I/O.
 	NetworkStatus func() networkinfo.Status
 	// AllowedHosts admits exact reverse-proxy Host values in addition to IP
@@ -93,6 +96,7 @@ func NewWithOptions(svc *service.Service, opts Options) *Server {
 		camera:         opts.Camera,
 		actionCam:      opts.ActionCam,
 		actionCamAuto:  opts.ActionCamAutomation,
+		actionCamLive:  opts.ActionCamLive,
 		networkStatus:  opts.NetworkStatus,
 	}
 }
@@ -119,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/actioncam/preview", s.postActionCamPreview)
 	mux.HandleFunc("POST /api/actioncam/resume", s.postActionCamResume)
 	mux.HandleFunc("GET /api/actioncam/preview", s.getActionCamPreview)
+	mux.HandleFunc("GET /api/actioncam/live", s.getActionCamLive)
 	mux.HandleFunc("GET /api/actioncam/media", s.getActionCamMedia)
 	mux.HandleFunc("POST /api/actioncam/media/delete", s.postActionCamMediaDelete)
 	mux.HandleFunc("GET /api/actioncam/media/{folder}/{name}", s.getActionCamMediaFile)

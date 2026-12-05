@@ -2,6 +2,21 @@ const EXTERNAL_CAMERA_VIEW_KEY = "cnc-proxy.external-camera-view.v1";
 const EXTERNAL_CAMERA_ZOOM_LEVELS = [1, 1.5, 2, 3];
 const CAMERA_SNAPSHOT_ZOOM = 2.5;
 const EXTERNAL_SNAPSHOT_REFRESH_MS = 1500;
+const MAIN_CAMERA_SOURCE_KEY = "sensei.dashboard.main-camera-source";
+const GOPRO_RETRY_MS = 5000;
+
+// dashboardMainCameraFeed picks what the main camera view shows: the GoPro
+// live view when the operator chose it and the GoPro is not recording,
+// otherwise the external camera.
+export function dashboardMainCameraFeed(choice, sources) {
+  const gopro = sources?.gopro || { configured: false };
+  const external = sources?.external || { configured: false };
+  const wantsGoPro = choice === "gopro" && gopro.configured === true;
+  if (wantsGoPro && !gopro.recording) {
+    return { kind: "gopro", source: gopro, name: "GoPro", paused: false };
+  }
+  return { kind: "external", source: external, name: "External camera", paused: wantsGoPro };
+}
 
 export function dashboardExternalCameraIsSnapshot(source) {
   return source?.mode === "snapshot";
@@ -48,7 +63,9 @@ export function mountDashboardCamera({
     },
     cameras: {
       loaded: false,
-      sources: { builtin: { configured: false }, external: { configured: false } },
+      sources: { builtin: { configured: false }, external: { configured: false }, gopro: { configured: false } },
+      mainSource: "external",
+      externalFeed: "",
       builtinWS: null,
       builtinReconnectTimer: null,
       builtinObjectURL: "",
@@ -106,8 +123,47 @@ export function mountDashboardCamera({
       const snapshot = document.getElementById("dashboard-external-camera-snapshot");
       if (snapshot) snapshot.disabled = status !== "live" || dashboardCameraPrimary() !== "external";
       const focus = document.getElementById("dashboard-external-camera-focus-open");
-      if (focus) focus.disabled = status !== "live" || dashboardCameraPrimary() !== "external";
+      if (focus) focus.disabled = status !== "live" || dashboardCameraPrimary() !== "external" || mainFeed().kind !== "external";
     }
+  }
+
+  function mainFeed() {
+    return dashboardMainCameraFeed(state.cameras.mainSource, state.cameras.sources);
+  }
+
+  function loadDashboardMainSource() {
+    try {
+      return window.localStorage?.getItem(MAIN_CAMERA_SOURCE_KEY) === "gopro" ? "gopro" : "external";
+    } catch {
+      return "external";
+    }
+  }
+
+  function setDashboardMainSource(kind) {
+    if (kind !== "gopro" && kind !== "external") return;
+    if (kind === "gopro" && !dashboardCameraSource("gopro").configured) return;
+    state.cameras.mainSource = kind;
+    try {
+      window.localStorage?.setItem(MAIN_CAMERA_SOURCE_KEY, kind);
+    } catch {
+      // The choice still applies for this page load without storage.
+    }
+    syncDashboardCameras();
+  }
+
+  function renderDashboardMainSource() {
+    const feed = mainFeed();
+    const button = document.getElementById("dashboard-external-camera-source");
+    if (button) {
+      const offered = dashboardCameraSource("gopro").configured === true;
+      button.hidden = !offered;
+      const chosen = state.cameras.mainSource === "gopro";
+      button.setAttribute("aria-pressed", String(chosen));
+      button.title = chosen ? "Show the external camera again" : "Show the GoPro live view here";
+    }
+    document.querySelector(".dashboard-camera-stage")?.classList.toggle("gopro-offered", dashboardCameraSource("gopro").configured === true);
+    const name = document.getElementById("dashboard-external-camera-name");
+    if (name) setTextIfChanged(name, feed.paused ? "External camera · GoPro is recording" : feed.name);
   }
 
   function loadDashboardCameraPrimary() {
@@ -209,9 +265,12 @@ export function mountDashboardCamera({
       const context = canvas.getContext("2d");
       if (!context) throw new Error("canvas is unavailable");
       // The live external camera is mounted upside down. Keep the snapshot in
-      // the same orientation as the operator sees in the dashboard.
-      context.translate(width, height);
-      context.rotate(Math.PI);
+      // the same orientation as the operator sees in the dashboard. The GoPro
+      // live view needs no turn.
+      if (!image.classList?.contains("is-gopro")) {
+        context.translate(width, height);
+        context.rotate(Math.PI);
+      }
       context.drawImage(image, 0, 0, width, height);
       snapshot.src = canvas.toDataURL("image/jpeg", 0.92);
       meta.textContent = `${width}×${height} pixels · captured from the current frame`;
@@ -387,6 +446,7 @@ export function mountDashboardCamera({
     const stage = document.querySelector(".dashboard-camera-stage");
     const primary = dashboardCameraPrimary();
     renderDashboardExternalCameraView();
+    renderDashboardMainSource();
     stage?.classList.toggle("builtin-primary", primary === "builtin");
     for (const kind of ["external", "builtin"]) {
       const root = document.getElementById(`dashboard-${kind}-camera`);
@@ -417,7 +477,7 @@ export function mountDashboardCamera({
     const snapshot = document.getElementById("dashboard-external-camera-snapshot");
     if (snapshot) snapshot.disabled = !external.configured || dashboardCameraPrimary() !== "external" || !document.getElementById("dashboard-external-camera")?.classList.contains("is-live");
     const focus = document.getElementById("dashboard-external-camera-focus-open");
-    if (focus) focus.disabled = state.readOnly || !external.configured || dashboardCameraPrimary() !== "external" || !document.getElementById("dashboard-external-camera")?.classList.contains("is-live");
+    if (focus) focus.disabled = state.readOnly || !external.configured || dashboardCameraPrimary() !== "external" || mainFeed().kind !== "external" || !document.getElementById("dashboard-external-camera")?.classList.contains("is-live");
     renderDashboardCameraFocusControls();
   }
 
@@ -502,9 +562,43 @@ export function mountDashboardCamera({
       image.removeAttribute("src");
     }
     state.cameras.externalURL = "";
+    state.cameras.externalFeed = "";
+  }
+
+  function startDashboardGoProCamera(source) {
+    if (state.cameras.externalURL) return;
+    const image = document.getElementById("dashboard-external-camera-image");
+    if (!image) return;
+    clearTimeout(state.cameras.externalRetryTimer);
+    const url = new URL(source.stream_url, window.location.href);
+    url.searchParams.set("v", String(Date.now()));
+    state.cameras.externalURL = url.href;
+    state.cameras.externalFeed = "gopro";
+    image.classList?.toggle("is-gopro", true);
+    setDashboardCameraState("external", "connecting", "Starting the GoPro live view", "Sensei wakes the GoPro and starts its preview. This can take up to a minute.");
+    image.onload = () => {
+      if (state.cameras.externalURL !== url.href) return;
+      setDashboardCameraState("external", "live", "GoPro live", "Live view from the GoPro while it is not recording.");
+    };
+    image.onerror = () => {
+      if (state.cameras.externalURL !== url.href) return;
+      state.cameras.externalURL = "";
+      const reason = dashboardCameraSource("gopro").last_error;
+      setDashboardCameraState("external", "error", "GoPro live view unavailable", reason ? `${reason}. Sensei will retry automatically.` : "Sensei will retry automatically.");
+      state.cameras.externalRetryTimer = setTimeout(() => {
+        if (dashboardCameraShouldRun()) loadDashboardCameras();
+      }, GOPRO_RETRY_MS);
+    };
+    image.src = url.href;
   }
 
   function startDashboardExternalCamera() {
+    const feed = mainFeed();
+    if (state.cameras.externalFeed && state.cameras.externalFeed !== feed.kind) stopDashboardExternalCamera();
+    if (feed.kind === "gopro") {
+      if (dashboardCameraShouldRun() && feed.source.stream_url) startDashboardGoProCamera(feed.source);
+      return;
+    }
     const source = dashboardCameraSource("external");
     if (!dashboardCameraShouldRun() || !source.configured || !source.stream_url) return;
     if (source.online === false) {
@@ -519,6 +613,8 @@ export function mountDashboardCamera({
     const url = new URL(source.stream_url, window.location.href);
     url.searchParams.set("v", String(Date.now()));
     state.cameras.externalURL = url.href;
+    state.cameras.externalFeed = "external";
+    image.classList?.toggle("is-gopro", false);
     setDashboardCameraState("external", "connecting", "Connecting to external camera", "Video is relayed through Sensei for remote access.");
     image.onload = () => {
       if (state.cameras.externalURL !== url.href) return;
@@ -549,7 +645,8 @@ export function mountDashboardCamera({
     }
     startDashboardBuiltinCamera();
     startDashboardExternalCamera();
-    if ((!state.cameras.loaded || dashboardCameraSource("external").health_configured) && !state.cameras.healthTimer) {
+    const watchGoPro = dashboardCameraSource("gopro").configured && state.cameras.mainSource === "gopro";
+    if ((!state.cameras.loaded || dashboardCameraSource("external").health_configured || watchGoPro) && !state.cameras.healthTimer) {
       state.cameras.healthTimer = setTimeout(() => {
         state.cameras.healthTimer = null;
         if (dashboardCameraShouldRun()) loadDashboardCameras();
@@ -564,6 +661,7 @@ export function mountDashboardCamera({
       state.cameras.sources = {
         builtin: sources?.builtin || { configured: false },
         external: sources?.external || { configured: false },
+        gopro: sources?.gopro || { configured: false },
       };
       state.cameras.loaded = true;
       setStatusMessage("camera-status", "");
@@ -612,6 +710,7 @@ export function mountDashboardCamera({
     bindZoom("dashboard-external-camera-zoom-center", () => setDashboardExternalCameraView({ zoom: state.dashboardExternalCameraView.zoom, x: 50, y: 50 }));
     bindZoom("dashboard-external-camera-snapshot", captureDashboardExternalCameraSnapshot);
     bindZoom("dashboard-external-camera-focus-open", openDashboardCameraFocus);
+    bindZoom("dashboard-external-camera-source", () => setDashboardMainSource(state.cameras.mainSource === "gopro" ? "external" : "gopro"));
     const snapshotImage = document.getElementById("dashboard-camera-snapshot-image");
     snapshotImage?.addEventListener("click", (event) => {
       toggleDashboardCameraSnapshotZoom(event.clientX, event.clientY);
@@ -652,6 +751,7 @@ export function mountDashboardCamera({
 
   cameraState.dashboardCameraPrimary = loadDashboardCameraPrimary();
   cameraState.dashboardExternalCameraView = loadDashboardExternalCameraView();
+  cameraState.cameras.mainSource = loadDashboardMainSource();
 
   return {
     dashboardCameraShouldRun,

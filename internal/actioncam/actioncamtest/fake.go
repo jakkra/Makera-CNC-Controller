@@ -33,6 +33,7 @@ type Camera struct {
 	requests   []string
 	dateTime   string
 	media      []MediaEntry
+	streaming  bool
 	// EncodePolls is how many status polls report encoding after a stop.
 	EncodePolls int
 }
@@ -71,6 +72,7 @@ func (c *Camera) mux(down func() bool) *http.ServeMux {
 	mux.HandleFunc("/gp/gpControl/setting/", h(c.setting))
 	mux.HandleFunc("/gp/gpWebcam/", h(c.webcamCmd))
 	mux.HandleFunc("/gp/gpMediaList", h(c.mediaList))
+	mux.HandleFunc("/gp/gpControl/execute", h(c.execute))
 	mux.HandleFunc("/gp/gpControl/command/storage/delete", h(c.deleteMedia))
 	mux.HandleFunc("/gp/gpControl/command/storage/delete/group", h(c.deleteMedia))
 	mux.HandleFunc("/videos/DCIM/", h(c.mediaFile))
@@ -336,6 +338,26 @@ func (c *Camera) deleteMedia(w http.ResponseWriter, r *http.Request) {
 	c.media = kept
 	fmt.Fprint(w, "{}")
 }
+
+// execute mimics the legacy preview stream command
+// execute?p1=gpStream&c1=restart|stop.
+func (c *Camera) execute(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch r.URL.RawQuery {
+	case "p1=gpStream&c1=restart":
+		c.streaming = true
+	case "p1=gpStream&c1=stop":
+		c.streaming = false
+	default:
+		http.Error(w, "unknown command", http.StatusBadRequest)
+		return
+	}
+	fmt.Fprint(w, "{}")
+}
+
+// Streaming reports whether the fake was asked for its preview stream.
+func (c *Camera) Streaming() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.streaming }
 
 // MediaNames lists the fake SD card file names.
 func (c *Camera) MediaNames() []string {

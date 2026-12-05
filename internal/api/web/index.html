@@ -271,7 +271,7 @@
           <div id="dashboard-external-camera" class="dashboard-camera dashboard-camera-main is-unconfigured" role="button" tabindex="-1" aria-pressed="true" aria-label="External camera is the main view">
             <div id="dashboard-external-camera-frame" class="dashboard-external-camera-frame"><img id="dashboard-external-camera-image" alt="External camera" hidden></div>
             <div class="dashboard-camera-empty"><span class="dashboard-camera-icon" aria-hidden="true">▣</span><strong id="dashboard-external-camera-state">External camera not configured</strong><small id="dashboard-external-camera-detail">Connect a USB camera to the controller for the main view.</small></div>
-            <div class="dashboard-camera-label"><span>External camera</span><b id="dashboard-external-camera-badge">Not configured</b></div>
+            <div class="dashboard-camera-label"><span id="dashboard-external-camera-name">External camera</span><b id="dashboard-external-camera-badge">Not configured</b></div>
           </div>
           <div class="dashboard-camera-zoom" role="group" aria-label="External camera zoom">
             <button type="button" id="dashboard-external-camera-zoom-out" aria-label="Zoom external camera out">−</button>
@@ -280,6 +280,7 @@
             <button type="button" id="dashboard-external-camera-zoom-center" aria-label="Center external camera view" title="Center view">⌖</button>
             <button type="button" id="dashboard-external-camera-snapshot" aria-label="Capture external camera snapshot" title="Capture snapshot">▣</button>
             <button type="button" id="dashboard-external-camera-focus-open" aria-label="Adjust external camera focus" title="Adjust focus">⚙</button>
+            <button type="button" id="dashboard-external-camera-source" class="dashboard-camera-source" aria-pressed="false" title="Show the GoPro live view here" hidden>GoPro</button>
           </div>
           <div id="dashboard-builtin-camera" class="dashboard-camera dashboard-camera-inset is-unconfigured" role="button" tabindex="-1" aria-pressed="false" aria-label="Make Z1 camera the main view">
             <img id="dashboard-builtin-camera-image" alt="Z1 camera" hidden>

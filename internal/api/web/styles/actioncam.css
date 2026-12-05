@@ -50,3 +50,9 @@
   .actioncam-file button { min-width: 72px; min-height: 36px; }
   .actioncam-file-download { color: var(--muted); font-size: 13px; padding: 8px 4px; }
   .actioncam-file-empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+  /* GoPro live view in the main camera: the switch stays reachable while no
+     camera is live, and the GoPro picture is not turned like the webcam. */
+  .dashboard-camera-stage.gopro-offered:not(.builtin-primary) .dashboard-camera-zoom { display: flex; }
+  .dashboard-camera-zoom button.dashboard-camera-source { width: auto; min-width: 64px; padding: 0 12px; font-size: 13px; font-weight: 700; }
+  .dashboard-camera-zoom button.dashboard-camera-source[aria-pressed="true"] { color: #68d9ee; border-color: rgba(104,217,238,.55); background: rgba(104,217,238,.12); }
+  #dashboard-external-camera-image.is-gopro { transform: none; }

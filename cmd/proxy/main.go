@@ -283,6 +283,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("actioncam configuration: %v", err)
 	}
+	actionCamLive := buildActionCamLive(actionCamMgr)
 	if actionCamMgr != nil {
 		statuses, unsubscribe := svc.SubscribeMachineStatus()
 		runActionCam(ctx, actionCamMgr, actionCamAuto, statuses, unsubscribe)
@@ -367,6 +368,7 @@ func main() {
 		Camera:              cameraMgr,
 		ActionCam:           actionCamMgr,
 		ActionCamAutomation: actionCamAuto,
+		ActionCamLive:       actionCamLive,
 		NetworkStatus:       networkInfo.Status,
 		AllowedHosts:        splitCommaList(*apiAllowedHosts),
 		ReadOnly:            *apiReadOnly,

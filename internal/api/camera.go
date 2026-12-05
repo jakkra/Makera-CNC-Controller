@@ -15,15 +15,39 @@ import (
 
 const cameraFrameLimit = 8 << 20
 
+// goproCameraSource offers the GoPro live view as a camera source. Like the
+// other sources it reports configuration, not liveness; Recording tells the
+// view that the live picture is paused while the GoPro captures.
+type goproCameraSource struct {
+	Configured bool   `json:"configured"`
+	StreamURL  string `json:"stream_url,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Link       string `json:"link,omitempty"`
+	Recording  bool   `json:"recording"`
+	LastError  string `json:"last_error,omitempty"`
+}
+
+type camerasResponse struct {
+	camera.Status
+	GoPro goproCameraSource `json:"gopro"`
+}
+
 // getCameras reports configuration and optional explicit streamer health.
 // A configured source is never assumed to be live.
 func (s *Server) getCameras(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.camera == nil {
-		writeJSON(w, http.StatusOK, camera.DisabledStatus())
-		return
+	resp := camerasResponse{Status: camera.DisabledStatus()}
+	if s.camera != nil {
+		resp.Status = s.camera.StatusWithHealth(r.Context())
 	}
-	writeJSON(w, http.StatusOK, s.camera.StatusWithHealth(r.Context()))
+	if s.actionCam != nil && s.actionCamLive != nil {
+		snap := s.actionCam.Snapshot()
+		resp.GoPro = goproCameraSource{Configured: true, StreamURL: "/api/actioncam/live", Mode: "mjpeg", Link: snap.Link, LastError: snap.LastError}
+		if snap.Camera != nil {
+			resp.GoPro.Recording = snap.Camera.Busy()
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // builtinCameraWS bridges the one fixed Z1 WebSocket JPEG source to a

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -66,4 +67,18 @@ func runActionCam(ctx context.Context, mgr *actioncam.Manager, auto *actioncam.A
 		defer unsubscribe()
 		auto.Run(ctx, statuses)
 	}()
+}
+
+// buildActionCamLive offers the GoPro live view when ffmpeg is installed to
+// decode the camera's preview stream. A nil Manager yields nil.
+func buildActionCamLive(m *actioncam.Manager) *actioncam.Live {
+	if m == nil {
+		return nil
+	}
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		log.Printf("actioncam: ffmpeg not found, GoPro live view is off: %v", err)
+		return nil
+	}
+	return actioncam.NewLive(m, actioncam.LiveConfig{Decoder: actioncam.FFmpegLiveDecoder(ffmpeg, 15, nil)})
 }
