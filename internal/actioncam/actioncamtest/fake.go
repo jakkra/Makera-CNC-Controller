@@ -71,6 +71,7 @@ func (c *Camera) mux(down func() bool) *http.ServeMux {
 	mux.HandleFunc("/gp/gpControl/setting/", h(c.setting))
 	mux.HandleFunc("/gp/gpWebcam/", h(c.webcamCmd))
 	mux.HandleFunc("/gp/gpMediaList", h(c.mediaList))
+	mux.HandleFunc("/gp/gpControl/command/storage/delete", h(c.deleteMedia))
 	mux.HandleFunc("/videos/DCIM/", h(c.mediaFile))
 	return mux
 }
@@ -313,4 +314,35 @@ func (c *Camera) Requests(commandsOnly bool) []string {
 		out = append(out, r)
 	}
 	return out
+}
+
+// deleteMedia mimics storage/delete?p=FOLDER/NAME. It insists on the
+// unescaped slash the real camera expects.
+func (c *Camera) deleteMedia(w http.ResponseWriter, r *http.Request) {
+	name, ok := strings.CutPrefix(r.URL.RawQuery, "p=100GOPRO/")
+	if !ok {
+		http.Error(w, "bad path", http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept := c.media[:0]
+	for _, m := range c.media {
+		if m.Name != name {
+			kept = append(kept, m)
+		}
+	}
+	c.media = kept
+	fmt.Fprint(w, "{}")
+}
+
+// MediaNames lists the fake SD card file names.
+func (c *Camera) MediaNames() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var names []string
+	for _, m := range c.media {
+		names = append(names, m.Name)
+	}
+	return names
 }

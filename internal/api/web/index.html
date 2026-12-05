@@ -1083,9 +1083,12 @@
       <h3 id="actioncam-files-title" class="actioncam-section-title">Recordings</h3>
       <p class="actioncam-explain" id="actioncam-files-note">Files on the camera's SD card, newest first. Sensei never deletes them, also not when a job is aborted or halted.</p>
       <video id="actioncam-player" class="actioncam-player" controls playsinline preload="metadata" hidden></video>
+      <p class="actioncam-explain" id="actioncam-files-summary" hidden></p>
       <ul class="actioncam-files" id="actioncam-files" aria-label="Recordings on the SD card"></ul>
       <div class="actioncam-actions">
         <button type="button" id="actioncam-files-load">Show recordings</button>
+        <button type="button" id="actioncam-files-all" hidden>Select all</button>
+        <button type="button" id="actioncam-files-delete" class="danger" hidden>Delete selected</button>
       </div>
     </section>
   </div>

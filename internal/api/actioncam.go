@@ -292,3 +292,38 @@ func (s *Server) getActionCamPreview(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(p.JPEG)
 }
+
+// postActionCamMediaDelete deletes the SD card files listed in the body,
+// only on the user's explicit request from the Recordings list.
+func (s *Server) postActionCamMediaDelete(w http.ResponseWriter, r *http.Request) {
+	if s.actionCam == nil {
+		s.writeActionCamErr(w, "delete", actioncam.ErrNotConfigured)
+		return
+	}
+	var body struct {
+		Files []actioncam.MediaRef `json:"files"`
+	}
+	if !s.decodeJSON(w, r, &body) {
+		return
+	}
+	if len(body.Files) == 0 || len(body.Files) > 1000 {
+		writeErr(w, http.StatusBadRequest, "pick between 1 and 1000 files")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	n, err := s.actionCam.DeleteMedia(ctx, body.Files)
+	if err != nil {
+		if errors.Is(err, actioncam.ErrInvalidMediaPath) {
+			writeErr(w, http.StatusBadRequest, "invalid media path")
+			return
+		}
+		if n > 0 {
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("deleted %d of %d files, then: %v", n, len(body.Files), err))
+			return
+		}
+		s.writeActionCamErr(w, "delete", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": n})
+}

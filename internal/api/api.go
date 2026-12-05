@@ -120,6 +120,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/actioncam/resume", s.postActionCamResume)
 	mux.HandleFunc("GET /api/actioncam/preview", s.getActionCamPreview)
 	mux.HandleFunc("GET /api/actioncam/media", s.getActionCamMedia)
+	mux.HandleFunc("POST /api/actioncam/media/delete", s.postActionCamMediaDelete)
 	mux.HandleFunc("GET /api/actioncam/media/{folder}/{name}", s.getActionCamMediaFile)
 	mux.HandleFunc("GET /api/capabilities", s.getCapabilities)
 	mux.HandleFunc("GET /api/files", s.getFiles)

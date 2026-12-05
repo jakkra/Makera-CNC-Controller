@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { actionCamFileRows, actionCamIntervalLabel, actionCamModeExplain, actionCamNow, actionCamPolicySummary, actionCamReadout, actionCamSaveEffect, mountActionCam } from "./modules/actioncam.js";
+import { actionCamSelection, actionCamFileRows, actionCamIntervalLabel, actionCamModeExplain, actionCamNow, actionCamPolicySummary, actionCamReadout, actionCamSaveEffect, mountActionCam } from "./modules/actioncam.js";
 
 const policy = {
   enabled: true, mode: "timelapse_video", interval_seconds: 1, clip_seconds: 15,
@@ -48,7 +48,7 @@ function makeHarness(responses) {
     "actioncam-clip-end", "actioncam-stop-on-hold", "actioncam-policy-save", "actioncam-now", "actioncam-headline", "actioncam-detail",
     "actioncam-preview", "actioncam-preview-img", "actioncam-preview-note", "actioncam-manual-explain", "actioncam-job-summary",
     "actioncam-policy-explain", "actioncam-policy-dirty", "actioncam-now-actions", "actioncam-resume", "actioncam-policy-when",
-    "actioncam-files-note", "actioncam-player", "actioncam-files", "actioncam-files-load", "dashboard-actioncam-label"];
+    "actioncam-files-note", "actioncam-player", "actioncam-files", "actioncam-files-load", "actioncam-files-all", "actioncam-files-delete", "actioncam-files-summary", "dashboard-actioncam-label"];
   const els = Object.fromEntries(ids.map((id) => [id, fakeElement(id)]));
   const modeButtons = ["timelapse_video", "timelapse_photo", "video"].map((m) => { const b = fakeElement("m-" + m); b.dataset.actioncamMode = m; return b; });
   const policyButtons = ["timelapse_video", "timelapse_photo", "video"].map((m) => { const b = fakeElement("p-" + m); b.dataset.actioncamPolicyMode = m; return b; });
@@ -291,5 +291,66 @@ test("recordings are listed newest first with play and download", async () => {
   recording = true;
   await h.cam.load();
   assert.equal(h.els["actioncam-files"].children[0].children[1].disabled, true);
-  assert.match(h.els["actioncam-files-note"].textContent, /does not hand out files while it records/);
+  assert.match(h.els["actioncam-files-note"].textContent, /does not hand out or delete files while it records/);
+});
+
+test("selection sums up the card and the files ticked for deleting", () => {
+  const files = [
+    { folder: "100GOPRO", name: "GOPR0026.JPG", size_bytes: 4000000 },
+    { folder: "100GOPRO", name: "GH010027.MP4", size_bytes: 128000000 },
+  ];
+  const none = actionCamSelection(files, new Set());
+  assert.equal(none.summary, "2 files · 132 MB on the card");
+  assert.equal(none.count, 0);
+  const one = actionCamSelection(files, new Set(["100GOPRO/GH010027.MP4"]));
+  assert.equal(one.summary, "2 files · 132 MB on the card · 1 selected (128 MB)");
+  assert.deepEqual(one.refs, [{ folder: "100GOPRO", name: "GH010027.MP4" }]);
+  assert.equal(one.label, "1 file");
+  assert.equal(actionCamSelection(files, new Set(["100GOPRO/GOPR0026.JPG", "100GOPRO/GH010027.MP4"])).allSelected, true);
+});
+
+test("delete needs a second press, sends the ticked files and reports what is gone", async () => {
+  let files = [
+    { folder: "100GOPRO", name: "GOPR0026.JPG", size_bytes: 4000000, created_at: "2026-12-05T11:12:44+01:00" },
+    { folder: "100GOPRO", name: "GH010027.MP4", size_bytes: 128000000, created_at: "2026-12-05T18:45:14+01:00" },
+  ];
+  const h = makeHarness((url, opts) => {
+    if (url === "/api/actioncam/media/delete") {
+      const gone = new Set(JSON.parse(opts.body).files.map((f) => f.name));
+      files = files.filter((f) => !gone.has(f.name));
+      return { deleted: gone.size };
+    }
+    return url === "/api/actioncam/media" ? { files } : camState();
+  });
+  await h.cam.load();
+  await h.click("actioncam-files-load");
+  assert.equal(h.els["actioncam-files-delete"].disabled, true);
+  const box = h.els["actioncam-files"].children[1].children[0].children[0];
+  box.dispatch("change", { target: { checked: true } });
+  assert.equal(h.els["actioncam-files-delete"].textContent, "Delete 1 file");
+  assert.match(h.els["actioncam-files-summary"].textContent, /1 selected \(4\.0 MB\)/);
+  await h.click("actioncam-files-delete");
+  assert.equal(h.calls.filter((c) => c.url === "/api/actioncam/media/delete").length, 0, "first press only arms");
+  assert.equal(h.els["actioncam-files-delete"].textContent, "Confirm: delete 1 file");
+  assert.match(h.statuses.at(-1).text, /cannot be undone/);
+  await h.click("actioncam-files-delete");
+  const del = h.calls.find((c) => c.url === "/api/actioncam/media/delete");
+  assert.deepEqual(del.body, { files: [{ folder: "100GOPRO", name: "GOPR0026.JPG" }] });
+  assert.equal(h.statuses.at(-1).text, "Deleted 1 file (4.0 MB) from the GoPro SD card.");
+  assert.equal(h.els["actioncam-files"].children.length, 1);
+  assert.equal(h.els["actioncam-files-delete"].disabled, true);
+});
+
+test("delete controls are off while the camera records", async () => {
+  const files = [{ folder: "100GOPRO", name: "GH010027.MP4", size_bytes: 1, created_at: "2026-12-05T18:45:14+01:00" }];
+  let recording = false;
+  const h = makeHarness((url) => (url === "/api/actioncam/media" ? { files } : camState({ camera: { camera: { recording } } })));
+  await h.cam.load();
+  await h.click("actioncam-files-load");
+  h.els["actioncam-files"].children[0].children[0].children[0].dispatch("change", { target: { checked: true } });
+  assert.equal(h.els["actioncam-files-delete"].disabled, false);
+  recording = true;
+  await h.cam.load();
+  assert.equal(h.els["actioncam-files-delete"].disabled, true);
+  assert.equal(h.els["actioncam-files-all"].disabled, true);
 });

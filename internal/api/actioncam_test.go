@@ -284,3 +284,36 @@ func TestValidByteRange(t *testing.T) {
 		}
 	}
 }
+
+func TestActionCamMediaDelete(t *testing.T) {
+	cam, m, auto := newActionCam(t)
+	cam.SetMedia([]actioncamtest.MediaEntry{{Name: "GOPR0001.JPG"}, {Name: "GH010002.MP4"}})
+	srv := newActionCamTestServer(t, Options{ActionCam: m, ActionCamAutomation: auto})
+	post := func(body string) (int, string) {
+		resp, err := http.Post(srv.URL+"/api/actioncam/media/delete", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+	if code, raw := post(`{"files":[]}`); code != http.StatusBadRequest {
+		t.Fatalf("empty: %d %s", code, raw)
+	}
+	if code, raw := post(`{"files":[{"folder":"100GOPRO","name":"../etc"}]}`); code != http.StatusBadRequest {
+		t.Fatalf("bad name: %d %s", code, raw)
+	}
+	if code, raw := post(`{"files":[{"folder":"100GOPRO","name":"GOPR0001.JPG"}]}`); code != http.StatusOK || !strings.Contains(raw, `"deleted":1`) {
+		t.Fatalf("delete: %d %s", code, raw)
+	}
+	if got := cam.MediaNames(); len(got) != 1 || got[0] != "GH010002.MP4" {
+		t.Fatalf("left: %v", got)
+	}
+	if code, _, _ := actionCamCall(t, http.MethodPost, srv.URL+"/api/actioncam/start", `{"mode":"video"}`); code != http.StatusOK {
+		t.Fatal("start failed")
+	}
+	if code, raw := post(`{"files":[{"folder":"100GOPRO","name":"GH010002.MP4"}]}`); code != http.StatusConflict {
+		t.Fatalf("while recording: %d %s", code, raw)
+	}
+}

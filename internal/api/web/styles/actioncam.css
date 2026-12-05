@@ -40,9 +40,11 @@
   .actioncam-when:empty { display: none; }
   .actioncam-player { display: block; width: 100%; max-height: 50vh; background: #000; border-radius: 6px; }
   .actioncam-player[hidden] { display: none; }
-  .actioncam-files { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+  .actioncam-files { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; max-height: 55vh; overflow-y: auto; }
+  .actioncam-file-pick { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; min-width: 0; cursor: pointer; }
+  .actioncam-file-pick input { width: 22px; height: 22px; margin: 0; }
   .actioncam-file { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
-  .actioncam-file > div { display: grid; min-width: 0; }
+  .actioncam-file-pick > div { display: grid; min-width: 0; }
   .actioncam-file strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .actioncam-file span { color: var(--muted); font-size: 12px; }
   .actioncam-file button { min-width: 72px; min-height: 36px; }

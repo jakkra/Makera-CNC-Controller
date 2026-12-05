@@ -195,6 +195,10 @@ func (c *Client) get(ctx context.Context, base *url.URL, path string, query url.
 	if query != nil {
 		u.RawQuery = query.Encode()
 	}
+	return c.getURL(ctx, u, path, limit)
+}
+
+func (c *Client) getURL(ctx context.Context, u url.URL, path string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
@@ -543,4 +547,20 @@ func safeMediaName(s string) bool {
 		}
 	}
 	return true
+}
+
+// DeleteMedia removes one file from the SD card through the camera's own
+// storage/delete command. The path goes in unescaped ("p=100GOPRO/x.MP4"),
+// as the camera expects; folder and name are checked against DCIM naming
+// first, so nothing else can reach the query.
+func (c *Client) DeleteMedia(ctx context.Context, folder, name string) error {
+	if !safeMediaName(folder) || !safeMediaName(name) {
+		return ErrInvalidMediaPath
+	}
+	const path = "/gp/gpControl/command/storage/delete"
+	u := *c.base
+	u.Path = path
+	u.RawQuery = "p=" + folder + "/" + name
+	_, err := c.getURL(ctx, u, path, 64<<10)
+	return err
 }

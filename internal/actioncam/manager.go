@@ -655,6 +655,54 @@ func (m *Manager) MediaList(ctx context.Context) ([]MediaFile, error) {
 	return m.cli().MediaList(ctx)
 }
 
+// MediaRef names one SD card file.
+type MediaRef struct {
+	Folder string `json:"folder"`
+	Name   string `json:"name"`
+}
+
+// DeleteMedia deletes the SD card files the user picked, in order, and
+// reports how many went before any error. It refuses while the camera
+// captures, since one of them could be the file being written. Sensei calls
+// this only on an explicit request; automation never deletes.
+func (m *Manager) DeleteMedia(ctx context.Context, files []MediaRef) (int, error) {
+	if m == nil {
+		return 0, ErrNotConfigured
+	}
+	for _, f := range files {
+		if !safeMediaName(f.Folder) || !safeMediaName(f.Name) {
+			return 0, ErrInvalidMediaPath
+		}
+	}
+	m.cmdMu.Lock()
+	defer m.cmdMu.Unlock()
+	n, err := m.deleteLocked(ctx, files)
+	m.recordError(err)
+	return n, err
+}
+
+func (m *Manager) deleteLocked(ctx context.Context, files []MediaRef) (int, error) {
+	if err := m.ensureOnlineLocked(ctx); err != nil {
+		return 0, err
+	}
+	m.setAction("delete")
+	defer m.setAction("")
+	st, err := m.pollLocked(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if st.Busy() {
+		return 0, ErrRecording
+	}
+	c := m.cli()
+	for i, f := range files {
+		if err := c.DeleteMedia(ctx, f.Folder, f.Name); err != nil {
+			return i, fmt.Errorf("delete %s: %w", f.Name, err)
+		}
+	}
+	return len(files), nil
+}
+
 // OpenMediaRange streams one SD card file or a byte range of it. Like
 // OpenMedia it does not take the command lock.
 func (m *Manager) OpenMediaRange(ctx context.Context, folder, name, rangeHeader string) (*MediaStream, error) {

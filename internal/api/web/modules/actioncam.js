@@ -136,6 +136,27 @@ export function actionCamFileRows(files, limit = 20) {
     });
 }
 
+// actionCamSelection sums up the SD card listing and the files ticked for
+// deleting: what the summary line says and what the delete request sends.
+export function actionCamSelection(files, selectedKeys) {
+  const all = files || [];
+  const picked = all.filter((f) => selectedKeys.has(`${f.folder}/${f.name}`));
+  const total = all.reduce((n, f) => n + (Number(f.size_bytes) || 0), 0);
+  const bytes = picked.reduce((n, f) => n + (Number(f.size_bytes) || 0), 0);
+  const plural = (n) => `${n} file${n === 1 ? "" : "s"}`;
+  let summary = `${plural(all.length)} · ${fmtSize(total)} on the card`;
+  if (picked.length) summary += ` · ${picked.length} selected (${fmtSize(bytes)})`;
+  return {
+    count: picked.length,
+    bytes,
+    size: fmtSize(bytes),
+    label: plural(picked.length),
+    allSelected: all.length > 0 && picked.length === all.length,
+    refs: picked.map((f) => ({ folder: f.folder, name: f.name })),
+    summary,
+  };
+}
+
 // actionCamReadout turns the server state into the small readout fields.
 export function actionCamReadout(data) {
   const snap = data?.camera || {};
@@ -237,6 +258,9 @@ export function actionCamNow(data) {
   };
 }
 
+// A Delete press arms the button; a second press within this window deletes.
+const DELETE_CONFIRM_MS = 6000;
+
 export function mountActionCam({
   documentRef = globalThis.document,
   request,
@@ -262,6 +286,8 @@ export function mountActionCam({
     optionsBuilt: false,
     files: null,
     playing: "",
+    selected: new Set(),
+    deleteArmedAt: 0,
   };
   const $ = (id) => document.getElementById(id);
 
@@ -427,13 +453,14 @@ export function mountActionCam({
       load.disabled = readOnly || busy || !state.data?.camera?.enabled;
       setBusy(load, state.pending === "files");
     }
-    let note = "Files on the camera's SD card, newest first. Sensei never deletes them, also not when a job is aborted or halted.";
-    if (recording) note += " The camera does not hand out files while it records: stop the recording to watch one.";
+    let note = "Files on the camera's SD card, newest first. Sensei never deletes anything by itself, also not when a job is aborted or halted: tick files and press Delete to free space.";
+    if (recording) note += " The camera does not hand out or delete files while it records: stop the recording first.";
     setTextIfChanged($("actioncam-files-note"), note);
+    renderDeleteControls(recording, readOnly, busy);
     const list = $("actioncam-files");
     if (!list || !state.files) return;
-    const rows = actionCamFileRows(state.files);
-    const signature = JSON.stringify([rows.map((r) => r.key), state.playing, recording]);
+    const rows = actionCamFileRows(state.files, state.files.length);
+    const signature = JSON.stringify([rows.map((r) => r.key), state.playing, recording, [...state.selected].sort()]);
     if (list.dataset.signature === signature) return;
     list.dataset.signature = signature;
     if (!rows.length) {
@@ -446,12 +473,26 @@ export function mountActionCam({
     list.replaceChildren(...rows.map((row) => {
       const li = document.createElement("li");
       li.className = "actioncam-file";
+      const pick = document.createElement("label");
+      pick.className = "actioncam-file-pick";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = state.selected.has(row.key);
+      box.disabled = recording;
+      box.setAttribute("aria-label", `Select ${row.title}`);
+      box.addEventListener("change", (e) => {
+        if (e.target.checked) state.selected.add(row.key);
+        else state.selected.delete(row.key);
+        state.deleteArmedAt = 0;
+        render();
+      });
       const text = document.createElement("div");
       const title = document.createElement("strong");
       title.textContent = row.title;
       const meta = document.createElement("span");
       meta.textContent = row.meta;
       text.append(title, meta);
+      pick.append(box, text);
       const view = document.createElement("button");
       view.type = "button";
       view.textContent = row.video ? (state.playing === row.key ? "Playing" : "Play") : "View";
@@ -462,9 +503,93 @@ export function mountActionCam({
       download.textContent = "Download";
       download.setAttribute("href", row.downloadUrl);
       download.setAttribute("download", row.title);
-      li.append(text, view, download);
+      li.append(pick, view, download);
       return li;
     }));
+  }
+
+  function deleteArmed() {
+    return state.deleteArmedAt > 0 && Date.now() - state.deleteArmedAt < DELETE_CONFIRM_MS;
+  }
+
+  function renderDeleteControls(recording, readOnly, busy) {
+    const has = !!state.files?.length;
+    const sel = actionCamSelection(state.files, state.selected);
+    const summary = $("actioncam-files-summary");
+    if (summary) {
+      summary.hidden = !state.files;
+      setTextIfChanged(summary, state.files ? sel.summary : "");
+    }
+    const all = $("actioncam-files-all");
+    if (all) {
+      all.hidden = !has;
+      all.disabled = readOnly || busy || recording;
+      setTextIfChanged(all, sel.allSelected ? "Select none" : "Select all");
+    }
+    const del = $("actioncam-files-delete");
+    if (del) {
+      del.hidden = !has;
+      del.disabled = readOnly || busy || recording || sel.count === 0;
+      setBusy(del, state.pending === "delete");
+      setTextIfChanged(del, deleteArmed() && sel.count ? `Confirm: delete ${sel.label}` : sel.count ? `Delete ${sel.label}` : "Delete selected");
+    }
+  }
+
+  function toggleAll() {
+    const sel = actionCamSelection(state.files, state.selected);
+    state.selected = sel.allSelected ? new Set() : new Set((state.files || []).map((f) => `${f.folder}/${f.name}`));
+    state.deleteArmedAt = 0;
+    render();
+  }
+
+  async function deleteSelected() {
+    if (state.pending) return;
+    const sel = actionCamSelection(state.files, state.selected);
+    if (!sel.count) return;
+    if (!deleteArmed()) {
+      state.deleteArmedAt = Date.now();
+      setStatusMessage(STATUS_KEY, `Press "Confirm" to delete ${sel.label} (${sel.size}) from the GoPro SD card. This cannot be undone.`, "error", { force: true });
+      render();
+      return;
+    }
+    state.deleteArmedAt = 0;
+    state.pending = "delete";
+    render();
+    setStatusMessage(STATUS_KEY, `Deleting ${sel.label} from the GoPro…`);
+    try {
+      await request("/api/actioncam/media/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ files: sel.refs }),
+      });
+    } catch (error) {
+      setStatusMessage(STATUS_KEY, `GoPro delete failed: ${error?.message || "no response"}.`, "error", { force: true });
+    }
+    // Read the card back and report only what is actually gone.
+    try {
+      const resp = await request("/api/actioncam/media");
+      const data = await resp.json();
+      state.files = Array.isArray(data?.files) ? data.files : [];
+      const left = new Set(state.files.map((f) => `${f.folder}/${f.name}`));
+      const gone = sel.refs.filter((r) => !left.has(`${r.folder}/${r.name}`)).length;
+      state.selected = new Set([...state.selected].filter((k) => left.has(k)));
+      if (state.playing && !left.has(state.playing)) {
+        state.playing = "";
+        const player = $("actioncam-player");
+        player?.removeAttribute("src");
+        if (player) player.hidden = true;
+      }
+      if (gone === sel.count) {
+        setStatusMessage(STATUS_KEY, `Deleted ${sel.label} (${sel.size}) from the GoPro SD card.`, "ok", { force: true });
+      } else {
+        setStatusMessage(STATUS_KEY, `GoPro deleted ${gone} of ${sel.label}; the rest are still on the card.`, "error", { force: true });
+      }
+    } catch (error) {
+      setStatusMessage(STATUS_KEY, `GoPro delete: could not read the card back: ${error?.message || "no response"}.`, "error", { force: true });
+    } finally {
+      state.pending = "";
+      render();
+    }
   }
 
   function openFile(row) {
@@ -678,6 +803,8 @@ export function mountActionCam({
       "Reading GoPro status…"));
     bindButtonAction($("actioncam-preview"), takePreview);
     bindButtonAction($("actioncam-files-load"), loadFiles);
+    bindButtonAction($("actioncam-files-all"), toggleAll);
+    bindButtonAction($("actioncam-files-delete"), deleteSelected);
     bindButtonAction($("actioncam-resume"), () => runAction("resume", "/api/actioncam/resume", post,
       (d) => (d.automation?.phase !== "manual" ? [true, "Job recording resumed."] : [false, "Job recording did not resume."]),
       "Handing the GoPro back to job recording…"));
