@@ -29,6 +29,7 @@ type Camera struct {
 	down       bool
 	usbDown    bool
 	webcam     bool // USB webcam mode: shutter answers 500 until EXIT
+	photos     int
 	requests   []string
 	dateTime   string
 	media      []MediaEntry
@@ -157,6 +158,11 @@ func (c *Camera) shutter(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Query().Get("p") {
 	case "1":
+		if c.flatMode == 17 { // photo: one still, saved at once
+			c.photos++
+			c.media = append(c.media, MediaEntry{Name: fmt.Sprintf("GOPR%04d.JPG", 100+c.photos), Size: len(PhotoJPEG), Cre: 1796468562, Body: PhotoJPEG})
+			break
+		}
 		c.recording = true
 	case "0":
 		if c.recording {
@@ -230,13 +236,28 @@ func (c *Camera) mediaList(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"id": "1", "media": []any{map[string]any{"d": "100GOPRO", "fs": fs}}})
 }
 
+// PhotoJPEG is the body of photos the fake takes.
+const PhotoJPEG = "\xff\xd8\xff\xe0full-size photo"
+
 func (c *Camera) mediaFile(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/videos/DCIM/100GOPRO/")
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.recording {
+		http.Error(w, "Error 503: Service Unavailable\nFile temporarily unavailable while recording or download paused", http.StatusServiceUnavailable)
+		return
+	}
 	for _, m := range c.media {
 		if m.Name == name {
 			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Accept-Ranges", "bytes")
+			var a, b int
+			if n, _ := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &a, &b); n == 2 && a <= b && b < len(m.Body) {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", a, b, len(m.Body)))
+				w.WriteHeader(http.StatusPartialContent)
+				fmt.Fprint(w, m.Body[a:b+1])
+				return
+			}
 			fmt.Fprint(w, m.Body)
 			return
 		}

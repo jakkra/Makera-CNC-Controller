@@ -48,6 +48,10 @@ type Config struct {
 	// SettleTimeout bounds each wait for the camera to reach a state
 	// (default 15s; finalizing a long video can take several seconds).
 	SettleTimeout time.Duration
+	// ModeTimeout bounds the wait for a mode switch (default 2x
+	// SettleTimeout). Over USB at low battery a HERO8 has taken longer than
+	// 15s to report the new mode as ready (seen 2026-12-05).
+	ModeTimeout time.Duration
 	// ReachTimeout bounds the wait for HTTP after a Wi-Fi join (default 8s).
 	ReachTimeout time.Duration
 	Now          func() time.Time
@@ -68,6 +72,8 @@ type Snapshot struct {
 	WiFiConfigured  bool          `json:"wifi_configured"`
 	USBConfigured   bool          `json:"usb_configured"`
 	IntervalChoices []float64     `json:"interval_choices"`
+	// PreviewAt is when the preview photo served by Preview was taken.
+	PreviewAt *time.Time `json:"preview_at,omitempty"`
 }
 
 // DisabledSnapshot is reported when no camera is configured.
@@ -98,6 +104,7 @@ type Manager struct {
 	// recStart is when a poll first saw the current capture; time-lapse
 	// modes report no progress counter (status 13 stays 0).
 	recStart time.Time
+	preview  Preview
 	subs     map[int]chan Snapshot
 	nextSub  int
 }
@@ -116,6 +123,9 @@ func New(cfg Config) (*Manager, error) {
 	}
 	if cfg.SettleTimeout <= 0 {
 		cfg.SettleTimeout = 15 * time.Second
+	}
+	if cfg.ModeTimeout <= 0 {
+		cfg.ModeTimeout = 2 * cfg.SettleTimeout
 	}
 	if cfg.ReachTimeout <= 0 {
 		cfg.ReachTimeout = 8 * time.Second
@@ -158,6 +168,10 @@ func (m *Manager) snapLocked() Snapshot {
 	if s.LastPollAt != nil {
 		v := *s.LastPollAt
 		s.LastPollAt = &v
+	}
+	if s.PreviewAt != nil {
+		v := *s.PreviewAt
+		s.PreviewAt = &v
 	}
 	s.IntervalChoices = IntervalChoices()
 	return s
@@ -530,7 +544,7 @@ func (m *Manager) startLocked(ctx context.Context, req CaptureRequest) error {
 		if err := m.cli().SelectMode(ctx, req.Mode); err != nil {
 			return err
 		}
-		if st, err = m.waitLocked(ctx, "mode change", func(s CameraStatus) bool { return s.Mode == req.Mode && s.Ready }); err != nil {
+		if st, err = m.waitModeLocked(ctx, req.Mode); err != nil {
 			return err
 		}
 	}
@@ -599,8 +613,16 @@ func (m *Manager) stopIfBusyLocked(ctx context.Context) (CameraStatus, error) {
 	return st, nil
 }
 
+func (m *Manager) waitModeLocked(ctx context.Context, mode Mode) (CameraStatus, error) {
+	return m.waitForLocked(ctx, "mode change", m.cfg.ModeTimeout, func(s CameraStatus) bool { return s.Mode == mode && s.Ready })
+}
+
 func (m *Manager) waitLocked(ctx context.Context, what string, done func(CameraStatus) bool) (CameraStatus, error) {
-	deadline := time.Now().Add(m.cfg.SettleTimeout)
+	return m.waitForLocked(ctx, what, m.cfg.SettleTimeout, done)
+}
+
+func (m *Manager) waitForLocked(ctx context.Context, what string, timeout time.Duration, done func(CameraStatus) bool) (CameraStatus, error) {
+	deadline := time.Now().Add(timeout)
 	var last CameraStatus
 	for {
 		st, err := m.pollLocked(ctx)
@@ -614,7 +636,7 @@ func (m *Manager) waitLocked(ctx context.Context, what string, done func(CameraS
 			if err != nil {
 				return last, fmt.Errorf("camera %s: %w", what, err)
 			}
-			return last, fmt.Errorf("camera %s did not complete within %s", what, m.cfg.SettleTimeout)
+			return last, fmt.Errorf("camera %s did not complete within %s", what, timeout)
 		}
 		if !sleepCtx(ctx, m.cfg.SettleStep) {
 			return last, ctx.Err()
@@ -631,6 +653,15 @@ func (m *Manager) MediaList(ctx context.Context) ([]MediaFile, error) {
 		return nil, errors.New("action camera is not connected")
 	}
 	return m.cli().MediaList(ctx)
+}
+
+// OpenMediaRange streams one SD card file or a byte range of it. Like
+// OpenMedia it does not take the command lock.
+func (m *Manager) OpenMediaRange(ctx context.Context, folder, name, rangeHeader string) (*MediaStream, error) {
+	if m == nil {
+		return nil, ErrNotConfigured
+	}
+	return m.cli().OpenMediaRange(ctx, folder, name, rangeHeader)
 }
 
 // OpenMedia streams one SD card file. It does not take the command lock:

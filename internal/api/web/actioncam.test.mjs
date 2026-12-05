@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { actionCamIntervalLabel, actionCamReadout, mountActionCam } from "./modules/actioncam.js";
+import { actionCamFileRows, actionCamIntervalLabel, actionCamModeExplain, actionCamNow, actionCamPolicySummary, actionCamReadout, actionCamSaveEffect, mountActionCam } from "./modules/actioncam.js";
 
 const policy = {
   enabled: true, mode: "timelapse_video", interval_seconds: 1, clip_seconds: 15,
@@ -12,7 +12,7 @@ function camState(over = {}) {
   return {
     configured: true,
     camera: {
-      configured: true, enabled: true, link: "online", interval_choices: [0.5, 1, 2, 5, 10, 30, 60, 120, 300, 1800, 3600],
+      configured: true, enabled: true, transport: "usb", link: "online", interval_choices: [0.5, 1, 2, 5, 10, 30, 60, 120, 300, 1800, 3600],
       camera: { mode: "timelapse_photo", recording: false, encoding: false, recording_seconds: 0, battery_percent: 44, hot: false,
         remaining_space_mb: 14945, remaining_video_seconds: 1815, timelapse_video_interval_seconds: 1, timelapse_photo_interval_seconds: 2 },
       ...over.camera,
@@ -34,6 +34,7 @@ function fakeElement(id, extra = {}) {
     addEventListener(type, fn) { listeners.set(type, fn); },
     dispatch(type, event = {}) { listeners.get(type)?.({ target: this, ...event }); },
     replaceChildren(...kids) { this.children = kids; },
+    append(...kids) { this.children.push(...kids); },
     showModal() { this.open = true; },
     close() { this.open = false; listeners.get("close")?.({ target: this }); },
     ...extra,
@@ -44,7 +45,10 @@ function makeHarness(responses) {
   const ids = ["dashboard-actioncam-open", "actioncam-modal", "actioncam-close", "actioncam-link", "actioncam-mode", "actioncam-recording",
     "actioncam-battery", "actioncam-storage", "actioncam-job", "actioncam-connect", "actioncam-refresh", "actioncam-interval", "actioncam-start",
     "actioncam-stop", "actioncam-auto", "actioncam-policy-interval", "actioncam-clip-seconds", "actioncam-clip-start", "actioncam-clip-tool",
-    "actioncam-clip-end", "actioncam-stop-on-hold", "actioncam-policy-save"];
+    "actioncam-clip-end", "actioncam-stop-on-hold", "actioncam-policy-save", "actioncam-now", "actioncam-headline", "actioncam-detail",
+    "actioncam-preview", "actioncam-preview-img", "actioncam-preview-note", "actioncam-manual-explain", "actioncam-job-summary",
+    "actioncam-policy-explain", "actioncam-policy-dirty", "actioncam-now-actions", "actioncam-resume", "actioncam-policy-when",
+    "actioncam-files-note", "actioncam-player", "actioncam-files", "actioncam-files-load", "dashboard-actioncam-label"];
   const els = Object.fromEntries(ids.map((id) => [id, fakeElement(id)]));
   const modeButtons = ["timelapse_video", "timelapse_photo", "video"].map((m) => { const b = fakeElement("m-" + m); b.dataset.actioncamMode = m; return b; });
   const policyButtons = ["timelapse_video", "timelapse_photo", "video"].map((m) => { const b = fakeElement("p-" + m); b.dataset.actioncamPolicyMode = m; return b; });
@@ -52,7 +56,7 @@ function makeHarness(responses) {
     hidden: false, activeElement: null,
     getElementById: (id) => els[id] || null,
     querySelectorAll: (sel) => (sel === "[data-actioncam-mode]" ? modeButtons : sel === "[data-actioncam-policy-mode]" ? policyButtons : []),
-    createElement: () => ({ value: "", textContent: "" }),
+    createElement: (tag) => fakeElement(tag),
   };
   const calls = [];
   const statuses = [];
@@ -79,12 +83,12 @@ function makeHarness(responses) {
 test("readout formats camera state for the panel", () => {
   const r = actionCamReadout(camState({ camera: { camera: { mode: "timelapse_video", recording: true, recording_seconds: 75, battery_percent: 30, hot: true,
     remaining_space_mb: 2500, remaining_video_seconds: 3700, timelapse_video_interval_seconds: 0.5 } } }));
-  assert.equal(r.link, "Online");
+  assert.equal(r.link, "Online · USB");
   assert.equal(actionCamReadout(camState({ camera: { transport: "usb" } })).link, "Online · USB");
   assert.equal(actionCamReadout(camState({ camera: { transport: "wifi" } })).link, "Online · Wi-Fi");
   assert.equal(r.mode, "Time-lapse video · 0.5 s");
-  assert.equal(r.recording, "Recording 1:15");
   assert.equal(r.battery, "30% · hot");
+  assert.equal(actionCamReadout(camState({ camera: { camera: { battery_percent: 5 } } })).battery, "5% · too low for clips");
   assert.equal(r.storage, "2.5 GB free · 1:01:40 video");
   assert.equal(r.recordingActive, true);
   assert.equal(actionCamIntervalLabel(300), "5 min");
@@ -119,6 +123,7 @@ test("start sends the selected mode and interval and reports only a verified res
   assert.equal(last.kind, "ok");
   assert.match(last.text, /recording time-lapse photo/);
   assert.equal(h.els["dashboard-actioncam-open"].classList.contains("is-recording"), true);
+  assert.match(h.els["dashboard-actioncam-label"].textContent, /^GoPro · REC \d+:\d\d$/);
   assert.equal(h.els["actioncam-start"].disabled, false);
 });
 
@@ -167,4 +172,124 @@ test("policy save is confirmed against the stored policy", async () => {
   assert.equal(h.statuses.at(-1).kind, "ok");
   assert.equal(h.cam.state.policyDirty, false);
   assert.equal(h.els["actioncam-policy-save"].disabled, true);
+});
+
+test("headline says what the camera is doing and why", () => {
+  const rec = actionCamNow(camState({
+    camera: { camera: { mode: "timelapse_video", recording: true, recording_seconds: 600, timelapse_video_interval_seconds: 1 } },
+    automation: { job_active: true, phase: "timelapse" },
+  }));
+  assert.equal(rec.headline, "Recording the job · time-lapse video");
+  assert.equal(rec.detail, "Running for 10:00 of real time · about 20 s of finished video so far (one frame every 1 s). To watch it so far, press Stop under Record now; the file is saved and you can resume job recording after.");
+  assert.equal(rec.tone, "recording");
+  assert.match(rec.detail, /press Stop under Record now/);
+  const manual = actionCamNow(camState({ camera: { camera: { mode: "video", recording: true, recording_seconds: 3 } }, automation: { job_active: true, phase: "manual" } }));
+  assert.equal(manual.headline, "Recording (started by hand) · video");
+  assert.equal(manual.resume, true);
+  const stopped = actionCamNow(camState({ automation: { job_active: true, phase: "manual" } }));
+  assert.equal(stopped.headline, "Job running · camera stopped by hand");
+  assert.equal(stopped.resume, true);
+  const stuck = actionCamNow(camState({ automation: { job_active: true, phase: "idle", last_error: "start timelapse_video: camera mode change did not complete within 15s" } }));
+  assert.equal(stuck.headline, "Job running · camera not recording");
+  assert.equal(stuck.tone, "warn");
+  assert.match(stuck.detail, /mode change did not complete.*retries by itself/);
+  assert.equal(actionCamNow(camState()).headline, "Ready · not recording");
+  assert.equal(actionCamNow(camState({ camera: { enabled: false, link: "idle" } })).headline, "Not connected");
+  const off = actionCamNow(camState({ camera: { link: "offline", last_error: "ble: camera not found" } }));
+  assert.equal(off.headline, "Camera not reachable");
+  assert.match(off.detail, /^ble: camera not found\. Sensei keeps retrying/);
+});
+
+test("modes and the saved job policy are explained in words", () => {
+  assert.equal(actionCamModeExplain("timelapse_video", 1),
+    "Takes one frame every 1 s and builds a 30 fps video in the camera: 1 hour of machining becomes 2 min of video.");
+  assert.equal(actionCamModeExplain("timelapse_photo", 5), "Saves a separate photo every 5 s: 1 hour gives 720 photos.");
+  assert.match(actionCamModeExplain("video", 0, { remaining_video_seconds: 1815 }), /room for about 30 min 15 s/);
+  assert.equal(actionCamPolicySummary(policy),
+    "When a file job starts, Sensei records time-lapse video (one frame every 1 s) until it ends. It adds 15 s real-time clips at the start, each tool change and near the end (only with at least 25% battery). Recording pauses while the job is held.");
+  assert.match(actionCamPolicySummary({ ...policy, enabled: false }), /^Off: file jobs are not recorded/);
+  assert.equal(actionCamPolicySummary({ ...policy, mode: "video", stop_on_hold: false }), "When a file job starts, Sensei records real-time video until it ends.");
+});
+
+test("preview photo is taken on request and shown; refused while recording", async () => {
+  let previewAt = "";
+  let recording = false;
+  const h = makeHarness((url) => {
+    if (url === "/api/actioncam/preview") previewAt = "2026-12-05T19:00:00+01:00";
+    return camState({ camera: { preview_at: previewAt || undefined, camera: { recording } } });
+  });
+  await h.cam.load();
+  assert.equal(h.els["actioncam-preview-img"].hidden, true);
+  assert.equal(h.els["actioncam-preview"].disabled, false);
+  await h.click("actioncam-preview");
+  assert.equal(h.calls.at(-1).url, "/api/actioncam/preview");
+  assert.equal(h.calls.at(-1).method, "POST");
+  assert.equal(h.statuses.at(-1).kind, "ok");
+  assert.equal(h.els["actioncam-preview-img"].hidden, false);
+  assert.match(h.els["actioncam-preview-img"].getAttribute("src"), /^\/api\/actioncam\/preview\?t=/);
+  assert.match(h.els["actioncam-preview-note"].textContent, /^Photo taken/);
+  recording = true;
+  await h.cam.load();
+  assert.equal(h.els["actioncam-preview"].disabled, true);
+  assert.match(h.els["actioncam-preview-note"].textContent, /when the camera is not recording/);
+});
+
+test("unsaved job settings are marked until saved", async () => {
+  const h = makeHarness(() => camState());
+  await h.cam.load();
+  assert.equal(h.els["actioncam-policy-dirty"].hidden, true);
+  await h.click("p-timelapse_photo");
+  assert.equal(h.els["actioncam-policy-dirty"].hidden, false);
+  assert.match(h.els["actioncam-policy-explain"].textContent, /^Saves a separate photo/);
+  assert.match(h.els["actioncam-job-summary"].textContent, /records time-lapse video/);
+});
+
+test("save effect explains what Save does during a job", () => {
+  assert.equal(actionCamSaveEffect(camState(), policy), "Saved settings are used from the next file job.");
+  const running = camState({ camera: { camera: { recording: true } }, automation: { job_active: true, phase: "timelapse" } });
+  assert.match(actionCamSaveEffect(running, policy), /^A job is running: Save applies now\. The current file is closed/);
+  assert.match(actionCamSaveEffect(running, { ...policy, enabled: false }), /Save stops the recording now\. The file is kept/);
+  assert.match(actionCamSaveEffect(camState({ automation: { job_active: true, phase: "manual" } }), policy), /after Resume job recording/);
+});
+
+test("resume button hands the camera back to the job", async () => {
+  let phase = "manual";
+  const h = makeHarness((url) => {
+    if (url === "/api/actioncam/resume") phase = "timelapse";
+    return camState({ automation: { job_active: true, phase } });
+  });
+  await h.cam.load();
+  assert.equal(h.els["actioncam-now-actions"].hidden, false);
+  await h.click("actioncam-resume");
+  assert.equal(h.calls.at(-1).url, "/api/actioncam/resume");
+  assert.equal(h.statuses.at(-1).kind, "ok");
+  assert.equal(h.els["actioncam-now-actions"].hidden, true);
+});
+
+test("recordings are listed newest first with play and download", async () => {
+  const files = [
+    { folder: "100GOPRO", name: "GOPR0026.JPG", size_bytes: 3942405, created_at: "2026-12-05T11:12:44+01:00" },
+    { folder: "100GOPRO", name: "GH010027.MP4", size_bytes: 128491818, created_at: "2026-12-05T18:45:14+01:00" },
+  ];
+  const rows = actionCamFileRows(files);
+  assert.deepEqual(rows.map((r) => r.title), ["GH010027.MP4", "GOPR0026.JPG"]);
+  assert.equal(rows[0].viewUrl, "/api/actioncam/media/100GOPRO/GH010027.MP4?inline=1");
+  assert.equal(rows[0].downloadUrl, "/api/actioncam/media/100GOPRO/GH010027.MP4");
+  assert.match(rows[0].meta, /^Video · .* · 128 MB$/);
+  let recording = false;
+  const h = makeHarness((url) => (url === "/api/actioncam/media" ? { files } : camState({ camera: { camera: { recording } } })));
+  await h.cam.load();
+  await h.click("actioncam-files-load");
+  const list = h.els["actioncam-files"].children;
+  assert.equal(list.length, 2);
+  const [, play, download] = list[0].children;
+  assert.equal(play.textContent, "Play");
+  assert.equal(download.getAttribute("href"), "/api/actioncam/media/100GOPRO/GH010027.MP4");
+  play.dispatch("click");
+  assert.equal(h.els["actioncam-player"].hidden, false);
+  assert.equal(h.els["actioncam-player"].getAttribute("src"), "/api/actioncam/media/100GOPRO/GH010027.MP4?inline=1");
+  recording = true;
+  await h.cam.load();
+  assert.equal(h.els["actioncam-files"].children[0].children[1].disabled, true);
+  assert.match(h.els["actioncam-files-note"].textContent, /does not hand out files while it records/);
 });

@@ -28,6 +28,9 @@ const (
 	ModeVideo          Mode = "video"
 	ModeTimelapseVideo Mode = "timelapse_video"
 	ModeTimelapsePhoto Mode = "timelapse_photo"
+	// ModePhoto is a single still. It is used for preview photos and is not
+	// a capture mode (ParseMode rejects it).
+	ModePhoto Mode = "photo"
 )
 
 // HERO8 flat modes reported by status 89.
@@ -35,6 +38,7 @@ const (
 	flatModeVideo          = 12
 	flatModeTimelapseVideo = 13
 	flatModeTimelapsePhoto = 20
+	flatModePhoto          = 17
 )
 
 // Status and setting ids from the HERO8 gpControl schema.
@@ -93,6 +97,8 @@ func (m Mode) flatMode() int {
 		return flatModeTimelapseVideo
 	case ModeTimelapsePhoto:
 		return flatModeTimelapsePhoto
+	case ModePhoto:
+		return flatModePhoto
 	}
 	return -1
 }
@@ -105,6 +111,8 @@ func modeFromFlat(flat int) Mode {
 		return ModeTimelapseVideo
 	case flatModeTimelapsePhoto:
 		return ModeTimelapsePhoto
+	case flatModePhoto:
+		return ModePhoto
 	}
 	return ""
 }
@@ -359,6 +367,8 @@ func (c *Client) SelectMode(ctx context.Context, mode Mode) error {
 		group, sub = "0", "1"
 	case ModeTimelapsePhoto:
 		group, sub = "2", "1"
+	case ModePhoto:
+		group, sub = "1", "1"
 	default:
 		return fmt.Errorf("unsupported capture mode %q", mode)
 	}
@@ -460,26 +470,61 @@ func (c *Client) MediaList(ctx context.Context) ([]MediaFile, error) {
 	return files, nil
 }
 
+func isJPEG(b []byte) bool { return len(b) > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF }
+
+// ErrMediaBusy is returned for file downloads while the camera records:
+// HERO8 answers them with 503 "File temporarily unavailable while
+// recording" (seen 2026-12-05).
+var ErrMediaBusy = errors.New("the camera does not hand out files while it is recording")
+
+// MediaStream is an open SD card file, or the byte range of it asked for.
+type MediaStream struct {
+	Body         io.ReadCloser
+	Status       int // 200, or 206 for a range
+	Length       int64
+	ContentRange string
+	AcceptRanges string
+}
+
 // OpenMedia streams one file from the SD card.
 func (c *Client) OpenMedia(ctx context.Context, folder, name string) (io.ReadCloser, int64, error) {
+	ms, err := c.OpenMediaRange(ctx, folder, name, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	return ms.Body, ms.Length, nil
+}
+
+// OpenMediaRange streams one file, passing an HTTP Range header (bytes=...)
+// through so a browser video player can seek.
+func (c *Client) OpenMediaRange(ctx context.Context, folder, name, rangeHeader string) (*MediaStream, error) {
 	if !safeMediaName(folder) || !safeMediaName(name) {
-		return nil, 0, ErrInvalidMediaPath
+		return nil, ErrInvalidMediaPath
 	}
 	u := *c.mediaBase
 	u.Path = "/videos/DCIM/" + folder + "/" + name
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
+	}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusPartialContent:
+	case http.StatusServiceUnavailable:
 		resp.Body.Close()
-		return nil, 0, fmt.Errorf("camera media: HTTP %d", resp.StatusCode)
+		return nil, ErrMediaBusy
+	default:
+		resp.Body.Close()
+		return nil, fmt.Errorf("camera media: HTTP %d", resp.StatusCode)
 	}
-	return resp.Body, resp.ContentLength, nil
+	return &MediaStream{Body: resp.Body, Status: resp.StatusCode, Length: resp.ContentLength,
+		ContentRange: resp.Header.Get("Content-Range"), AcceptRanges: resp.Header.Get("Accept-Ranges")}, nil
 }
 
 // ErrInvalidMediaPath rejects folder/file names outside the camera DCIM naming.

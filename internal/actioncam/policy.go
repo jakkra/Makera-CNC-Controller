@@ -265,6 +265,26 @@ func NewAutomation(rec Recorder, store *PolicyStore, opts AutomationOptions) *Au
 }
 
 // Status returns the automation state.
+// ResumeJob hands the camera back to job recording after the operator took
+// manual control during the current job. It reports whether it did.
+func (a *Automation) ResumeJob() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	if !a.jobActive || !a.manual || !a.policy.Enabled {
+		a.mu.Unlock()
+		return false
+	}
+	a.manual = false
+	a.wantCapture = !(a.held && a.policy.StopOnHold)
+	a.status.Phase = "idle"
+	a.eventLocked("operator handed the camera back to job recording")
+	a.mu.Unlock()
+	a.kick()
+	return true
+}
+
 func (a *Automation) Status() AutomationStatus {
 	if a == nil {
 		return AutomationStatus{Policy: DefaultPolicy(), Phase: "idle"}
@@ -300,7 +320,7 @@ func (a *Automation) SetPolicy(p PolicyConfig) error {
 		a.wantCapture = false
 		a.pendingClip = ""
 		a.cancelClipLocked()
-	} else if a.jobActive && !a.held {
+	} else if a.jobActive && !a.held && !a.manual {
 		a.wantCapture = true
 	}
 	a.mu.Unlock()
@@ -554,7 +574,7 @@ func (a *Automation) reconcile(ctx context.Context, p PolicyConfig) error {
 	}
 	switch {
 	case want:
-		if owns && cam != nil && cam.Recording && cam.Mode == p.Mode {
+		if owns && cam != nil && cam.Recording && capturing(cam, p) {
 			a.setPhase("timelapse")
 			return nil
 		}
@@ -608,6 +628,21 @@ func (a *Automation) setPhase(phase string) {
 	a.mu.Lock()
 	a.status.Phase = phase
 	a.mu.Unlock()
+}
+
+// capturing reports whether the camera already records what p asks for,
+// interval included, so a policy saved mid-job takes effect at once.
+func capturing(cam *CameraStatus, p PolicyConfig) bool {
+	if p.IntervalSeconds == 0 {
+		return cam.Mode == p.Mode
+	}
+	switch p.Mode {
+	case ModeTimelapseVideo:
+		return cam.Mode == p.Mode && cam.TimelapseVideoInterval == p.IntervalSeconds
+	case ModeTimelapsePhoto:
+		return cam.Mode == p.Mode && cam.TimelapsePhotoInterval == p.IntervalSeconds
+	}
+	return cam.Mode == p.Mode
 }
 
 // captureBlocked stops all capture when the SD card is nearly full.

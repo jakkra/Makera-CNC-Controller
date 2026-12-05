@@ -7,7 +7,9 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/uwin/cnc-proxy/internal/actioncam"
@@ -37,7 +39,7 @@ func (s *Server) writeActionCamErr(w http.ResponseWriter, op string, err error) 
 	switch {
 	case errors.Is(err, actioncam.ErrNotConfigured):
 		writeErr(w, http.StatusServiceUnavailable, "action camera is not configured")
-	case errors.Is(err, actioncam.ErrBusy):
+	case errors.Is(err, actioncam.ErrBusy), errors.Is(err, actioncam.ErrRecording), errors.Is(err, actioncam.ErrMediaBusy):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		writeErr(w, http.StatusGatewayTimeout, op+": camera did not respond in time")
@@ -170,15 +172,22 @@ func (s *Server) getActionCamMedia(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
-// getActionCamMediaFile streams one SD card file as a download. Folder and
-// name are validated against the camera's own DCIM naming by the client.
+// getActionCamMediaFile streams one SD card file. By default it is a
+// download; ?inline=1 serves MP4/JPG with their media type for playing in
+// the page, passing Range through so the player can seek. Folder and name
+// are validated against the camera's own DCIM naming by the client.
 func (s *Server) getActionCamMediaFile(w http.ResponseWriter, r *http.Request) {
 	if s.actionCam == nil {
 		s.writeActionCamErr(w, "media", actioncam.ErrNotConfigured)
 		return
 	}
 	folder, name := r.PathValue("folder"), r.PathValue("name")
-	body, size, err := s.actionCam.OpenMedia(r.Context(), folder, name)
+	inline := r.URL.Query().Get("inline") == "1"
+	rng := r.Header.Get("Range")
+	if !validByteRange(rng) {
+		rng = ""
+	}
+	ms, err := s.actionCam.OpenMediaRange(r.Context(), folder, name, rng)
 	if err != nil {
 		if errors.Is(err, actioncam.ErrInvalidMediaPath) {
 			writeErr(w, http.StatusBadRequest, "invalid media path")
@@ -187,13 +196,99 @@ func (s *Server) getActionCamMediaFile(w http.ResponseWriter, r *http.Request) {
 		s.writeActionCamErr(w, "media download", err)
 		return
 	}
-	defer body.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if size > 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	defer ms.Body.Close()
+	ctype, disposition := "application/octet-stream", "attachment"
+	if inline {
+		disposition = "inline"
+		switch strings.ToUpper(filepath.Ext(name)) {
+		case ".MP4":
+			ctype = "video/mp4"
+		case ".JPG":
+			ctype = "image/jpeg"
+		}
 	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if ms.AcceptRanges != "" {
+		w.Header().Set("Accept-Ranges", ms.AcceptRanges)
+	}
+	if ms.Length > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(ms.Length, 10))
+	}
+	status := http.StatusOK
+	if ms.Status == http.StatusPartialContent && ms.ContentRange != "" {
+		status = http.StatusPartialContent
+		w.Header().Set("Content-Range", ms.ContentRange)
+	}
+	w.WriteHeader(status)
+	_, _ = io.Copy(w, ms.Body)
+}
+
+// validByteRange admits a single "bytes=a-b" / "bytes=a-" / "bytes=-n" range.
+func validByteRange(v string) bool {
+	spec, ok := strings.CutPrefix(v, "bytes=")
+	if !ok || spec == "" || len(spec) > 40 {
+		return false
+	}
+	first, last, ok := strings.Cut(spec, "-")
+	if !ok || (first == "" && last == "") {
+		return false
+	}
+	for _, part := range []string{first, last} {
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// postActionCamResume hands the camera back to job recording after a
+// manual start or stop during the running job.
+func (s *Server) postActionCamResume(w http.ResponseWriter, _ *http.Request) {
+	if s.actionCam == nil || s.actionCamAuto == nil {
+		s.writeActionCamErr(w, "resume", actioncam.ErrNotConfigured)
+		return
+	}
+	if !s.actionCamAuto.ResumeJob() {
+		writeErr(w, http.StatusConflict, "no job is running under manual camera control")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.actionCamState())
+}
+
+// postActionCamPreview takes a preview photo (camera idle only) and returns
+// the panel state; the photo itself is served by getActionCamPreview.
+func (s *Server) postActionCamPreview(w http.ResponseWriter, r *http.Request) {
+	if s.actionCam == nil {
+		s.writeActionCamErr(w, "preview", actioncam.ErrNotConfigured)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), actionCamConnectTimeout)
+	defer cancel()
+	if err := s.actionCam.TakePreview(ctx); err != nil {
+		s.writeActionCamErr(w, "preview", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.actionCamState())
+}
+
+func (s *Server) getActionCamPreview(w http.ResponseWriter, _ *http.Request) {
+	if s.actionCam == nil {
+		s.writeActionCamErr(w, "preview", actioncam.ErrNotConfigured)
+		return
+	}
+	p, err := s.actionCam.Preview()
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(p.JPEG)))
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, body)
+	_, _ = w.Write(p.JPEG)
 }

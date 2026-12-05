@@ -213,3 +213,74 @@ func TestActionCamReadOnlyRejectsControl(t *testing.T) {
 		t.Fatal("camera contacted in read-only mode")
 	}
 }
+
+func TestActionCamPreview(t *testing.T) {
+	cam, m, auto := newActionCam(t)
+	srv := newActionCamTestServer(t, Options{ActionCam: m, ActionCamAutomation: auto})
+	resp := get(t, srv.URL+"/api/actioncam/preview")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("preview before any photo: %d", resp.StatusCode)
+	}
+	code, st, raw := actionCamCall(t, http.MethodPost, srv.URL+"/api/actioncam/preview", "")
+	if code != http.StatusOK || st.Camera.PreviewAt == nil {
+		t.Fatalf("take preview: %d %s", code, raw)
+	}
+	resp = get(t, srv.URL+"/api/actioncam/preview")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" || string(body) != actioncamtest.PhotoJPEG {
+		t.Fatalf("preview: %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if code, _, _ := actionCamCall(t, http.MethodPost, srv.URL+"/api/actioncam/start", `{"mode":"video"}`); code != http.StatusOK {
+		t.Fatal("start failed")
+	}
+	if code, _, raw := actionCamCall(t, http.MethodPost, srv.URL+"/api/actioncam/preview", ""); code != http.StatusConflict || !strings.Contains(raw, "recording") {
+		t.Fatalf("preview while recording: %d %s", code, raw)
+	}
+	if _, rec := cam.State(); !rec {
+		t.Fatal("capture stopped")
+	}
+}
+
+func TestActionCamMediaInlineRangeAndBusy(t *testing.T) {
+	cam, m, auto := newActionCam(t)
+	cam.SetMedia([]actioncamtest.MediaEntry{{Name: "GH010007.MP4", Size: 10, Cre: 1577881078, Body: "0123456789"}})
+	srv := newActionCamTestServer(t, Options{ActionCam: m, ActionCamAutomation: auto})
+	if code, _, _ := actionCamCall(t, http.MethodPost, srv.URL+"/api/actioncam/connect", ""); code != http.StatusOK {
+		t.Fatal("connect failed")
+	}
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/actioncam/media/100GOPRO/GH010007.MP4?inline=1", nil)
+	req.Header.Set("Range", "bytes=2-5")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent || string(body) != "2345" || resp.Header.Get("Content-Range") != "bytes 2-5/10" ||
+		resp.Header.Get("Content-Type") != "video/mp4" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "inline") {
+		t.Fatalf("range: %d %q %v", resp.StatusCode, body, resp.Header)
+	}
+	if code, _, _ := actionCamCall(t, http.MethodPost, srv.URL+"/api/actioncam/start", `{"mode":"video"}`); code != http.StatusOK {
+		t.Fatal("start failed")
+	}
+	resp = get(t, srv.URL+"/api/actioncam/media/100GOPRO/GH010007.MP4?inline=1")
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "while it is recording") {
+		t.Fatalf("while recording: %d %s", resp.StatusCode, body)
+	}
+	if code, _, raw := actionCamCall(t, http.MethodPost, srv.URL+"/api/actioncam/resume", ""); code != http.StatusConflict {
+		t.Fatalf("resume without a job: %d %s", code, raw)
+	}
+}
+
+func TestValidByteRange(t *testing.T) {
+	for v, want := range map[string]bool{"bytes=0-99": true, "bytes=100-": true, "bytes=-500": true, "": false, "bytes=-": false,
+		"bytes=0-1,5-6": false, "items=0-1": false, "bytes=a-b": false} {
+		if got := validByteRange(v); got != want {
+			t.Errorf("validByteRange(%q) = %t", v, got)
+		}
+	}
+}

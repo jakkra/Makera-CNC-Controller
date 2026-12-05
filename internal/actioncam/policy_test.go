@@ -25,6 +25,12 @@ func (f *fakeRecorder) StartCapture(_ context.Context, req CaptureRequest) error
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "start:"+string(req.Mode))
 	f.cam.Mode = req.Mode
+	switch req.Mode {
+	case ModeTimelapseVideo:
+		f.cam.TimelapseVideoInterval = req.IntervalSeconds
+	case ModeTimelapsePhoto:
+		f.cam.TimelapsePhotoInterval = req.IntervalSeconds
+	}
 	f.cam.Recording = true
 	return nil
 }
@@ -331,4 +337,53 @@ func TestAutomationIgnoresUnknownMachineState(t *testing.T) {
 	if !h.auto.Status().JobActive {
 		t.Fatal("job no longer active after link blip")
 	}
+}
+
+func TestAutomationPolicyChangeMidJobAppliesNow(t *testing.T) {
+	p := DefaultPolicy()
+	p.ClipAtStart = false
+	rec := &fakeRecorder{}
+	h := startAutomation(t, rec, &p)
+	h.send(job(machine.Run, 1, 1))
+	h.waitCalls("start:timelapse_video")
+	// A new interval restarts the capture with it.
+	p.IntervalSeconds = 2
+	if err := h.auto.SetPolicy(p); err != nil {
+		t.Fatal(err)
+	}
+	h.waitCalls("start:timelapse_video,start:timelapse_video")
+	// A new mode as well.
+	p.Mode = ModeTimelapsePhoto
+	if err := h.auto.SetPolicy(p); err != nil {
+		t.Fatal(err)
+	}
+	h.waitCalls("start:timelapse_video,start:timelapse_video,start:timelapse_photo")
+}
+
+func TestAutomationResumeJobAfterManualStop(t *testing.T) {
+	p := DefaultPolicy()
+	p.ClipAtStart = false
+	rec := &fakeRecorder{}
+	h := startAutomation(t, rec, &p)
+	if h.auto.ResumeJob() {
+		t.Fatal("resumed without a job")
+	}
+	h.send(job(machine.Run, 1, 1))
+	h.waitCalls("start:timelapse_video")
+	h.auto.OperatorOverride()
+	rec.set(func(c *CameraStatus) { c.Recording = false }) // operator pressed Stop
+	h.waitPhase("manual")
+	// Saving settings while manual does not take the camera back.
+	if err := h.auto.SetPolicy(p); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if c := h.rec.Calls(); c != "start:timelapse_video" {
+		t.Fatalf("policy save took over from the operator: %q", c)
+	}
+	if !h.auto.ResumeJob() {
+		t.Fatal("ResumeJob refused")
+	}
+	h.waitCalls("start:timelapse_video,start:timelapse_video")
+	h.waitPhase("timelapse")
 }

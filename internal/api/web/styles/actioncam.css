@@ -21,3 +21,30 @@
   .actioncam-field select { width: 100%; min-height: 36px; }
   .actioncam-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
   .actioncam-checks .camera-image-check { min-height: 40px; font-size: 13px; }
+  .actioncam-now { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--border); border-left: 4px solid var(--muted); border-radius: 8px; }
+  .actioncam-now.is-recording { border-left-color: var(--err); }
+  .actioncam-now.is-warn { border-left-color: var(--warn); }
+  .actioncam-headline { margin: 0; font-size: 16px; font-weight: 650; }
+  .actioncam-detail { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+  .actioncam-detail:empty { display: none; }
+  .actioncam-section-title { margin: 0; font-size: inherit; font-weight: 650; }
+  .actioncam-explain, .actioncam-summary { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+  .actioncam-explain:empty { display: none; }
+  .actioncam-summary { color: inherit; }
+  .actioncam-preview-img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border-radius: 6px; }
+  .actioncam-save-row { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+  .actioncam-save-row button { min-width: 88px; min-height: 36px; }
+  .actioncam-dirty { color: var(--warn); font-size: 13px; }
+  .actioncam-now .actioncam-actions { margin-top: 6px; }
+  .actioncam-now .actioncam-actions[hidden] { display: none; }
+  .actioncam-when:empty { display: none; }
+  .actioncam-player { display: block; width: 100%; max-height: 50vh; background: #000; border-radius: 6px; }
+  .actioncam-player[hidden] { display: none; }
+  .actioncam-files { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+  .actioncam-file { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .actioncam-file > div { display: grid; min-width: 0; }
+  .actioncam-file strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actioncam-file span { color: var(--muted); font-size: 12px; }
+  .actioncam-file button { min-width: 72px; min-height: 36px; }
+  .actioncam-file-download { color: var(--muted); font-size: 13px; padding: 8px 4px; }
+  .actioncam-file-empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
