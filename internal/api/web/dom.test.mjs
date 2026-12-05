@@ -122,3 +122,47 @@ test("bindButtonAction binds each element only once", () => {
   button.dispatch("click");
   assert.deepEqual(calls, ["first"]);
 });
+
+test("bindButtonAction ignores the leftover click that lands on the button behind a closed dialog", () => {
+  const close = makeButton();
+  const halt = makeButton();
+  const calls = [];
+  bindButtonAction(close.button, () => { calls.push("close"); }, { documentRef: close.documentRef, performanceRef: close.performanceRef });
+  bindButtonAction(halt.button, () => { calls.push("halt"); }, { documentRef: halt.documentRef, performanceRef: halt.performanceRef });
+
+  close.setNow(5000);
+  halt.setNow(5000);
+  close.button.dispatch("pointerdown", { pointerId: 9, clientX: 340, clientY: 30 });
+  close.button.dispatch("pointerup", { pointerId: 9, clientX: 340, clientY: 30 });
+  halt.setNow(5080);
+  const ghost = halt.button.dispatch("click", { detail: 1, clientX: 341, clientY: 31 });
+
+  assert.deepEqual(calls, ["close"]);
+  assert.equal(ghost.defaultPrevented, true);
+  assert.equal(ghost.propagationStopped, true);
+});
+
+test("bindButtonAction still acts on a real tap or key press right after another button", () => {
+  const close = makeButton();
+  const halt = makeButton();
+  const calls = [];
+  bindButtonAction(close.button, () => { calls.push("close"); }, { documentRef: close.documentRef, performanceRef: close.performanceRef });
+  bindButtonAction(halt.button, () => { calls.push("halt"); }, { documentRef: halt.documentRef, performanceRef: halt.performanceRef });
+
+  close.setNow(9000);
+  halt.setNow(9000);
+  close.button.dispatch("pointerdown", { pointerId: 4, clientX: 340, clientY: 30 });
+  close.button.dispatch("pointerup", { pointerId: 4, clientX: 340, clientY: 30 });
+  halt.setNow(9050);
+  halt.button.dispatch("pointerdown", { pointerId: 5, clientX: 340, clientY: 30 });
+  halt.button.dispatch("pointerup", { pointerId: 5, clientX: 340, clientY: 30 });
+  assert.deepEqual(calls, ["close", "halt"]);
+
+  close.setNow(20000);
+  halt.setNow(20000);
+  close.button.dispatch("pointerdown", { pointerId: 6, clientX: 340, clientY: 30 });
+  close.button.dispatch("pointerup", { pointerId: 6, clientX: 340, clientY: 30 });
+  halt.setNow(20050);
+  halt.button.dispatch("click", { detail: 0, clientX: 0, clientY: 0 });
+  assert.deepEqual(calls, ["close", "halt", "close", "halt"]);
+});

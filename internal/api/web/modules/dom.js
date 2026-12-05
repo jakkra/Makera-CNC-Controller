@@ -21,6 +21,24 @@ export function escapeHtml(value) {
 const actionPresses = new WeakMap();
 const actionSuppressClicks = new WeakMap();
 
+// lastPointerAction remembers the most recent button that acted on a pointer
+// release. Acting on pointerup can close a dialog or move content, and the
+// browser then delivers its click to whatever now sits under the finger: on
+// the phone layout the GoPro dialog's Close sits right over HALT, so closing
+// the dialog halted the machine. A pointer click that lands on another button
+// at the same spot just after is that leftover click, not a new press.
+let lastPointerAction = null;
+const GHOST_CLICK_MS = 700;
+const GHOST_CLICK_PX = 40;
+
+function isGhostClick(el, event, now) {
+  const last = lastPointerAction;
+  if (!last || last.el === el || now - last.at >= GHOST_CLICK_MS) return false;
+  // Keyboard activation (Enter/Space) reports detail 0 and is always real.
+  if (!(event.detail > 0)) return false;
+  return Math.abs(event.clientX - last.x) <= GHOST_CLICK_PX && Math.abs(event.clientY - last.y) <= GHOST_CLICK_PX;
+}
+
 export function bindButtonAction(el, handler, {
   documentRef = globalThis.document,
   performanceRef = globalThis.performance,
@@ -46,7 +64,9 @@ export function bindButtonAction(el, handler, {
     const dy = Math.abs(event.clientY - press.y);
     const releaseTarget = documentRef.elementFromPoint(event.clientX, event.clientY);
     if (dx > 12 || dy > 12 || (releaseTarget && !el.contains(releaseTarget))) return;
-    actionSuppressClicks.set(el, performanceRef.now());
+    const now = performanceRef.now();
+    actionSuppressClicks.set(el, now);
+    lastPointerAction = { el, at: now, x: event.clientX, y: event.clientY };
     event.preventDefault();
     handler(event);
   });
@@ -56,7 +76,8 @@ export function bindButtonAction(el, handler, {
   });
   el.addEventListener("click", (event) => {
     const last = actionSuppressClicks.get(el) || 0;
-    if (performanceRef.now() - last < 700) {
+    const now = performanceRef.now();
+    if (now - last < GHOST_CLICK_MS || isGhostClick(el, event, now)) {
       event.preventDefault();
       event.stopPropagation();
       return;
