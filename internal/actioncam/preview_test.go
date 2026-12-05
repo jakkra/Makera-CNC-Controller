@@ -97,3 +97,56 @@ func TestModeSwitchUsesModeTimeout(t *testing.T) {
 		t.Fatalf("ModeTimeout = %s, want 30s", m.cfg.ModeTimeout)
 	}
 }
+
+// withOrientation inserts an EXIF APP1 segment with the given orientation
+// right after the JPEG SOI marker, as the camera writes it.
+func withOrientation(jpg []byte, o uint16) []byte {
+	tiff := []byte{'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, byte(o), byte(o >> 8), 0, 0, 0, 0, 0, 0}
+	seg := append([]byte("Exif\x00\x00"), tiff...)
+	app1 := append([]byte{0xFF, 0xE1, byte((len(seg) + 2) >> 8), byte(len(seg) + 2)}, seg...)
+	out := append([]byte{}, jpg[:2]...)
+	out = append(out, app1...)
+	return append(out, jpg[2:]...)
+}
+
+func TestShrinkJPEGTurnsUpsideDownPhotos(t *testing.T) {
+	// Top half dark, bottom half light; orientation 3 must put light on top.
+	src := image.NewRGBA(image.Rect(0, 0, 2600, 1950))
+	for y := 0; y < 1950; y++ {
+		v := byte(0x20)
+		if y >= 975 {
+			v = 0xE0
+		}
+		for x := 0; x < 2600; x++ {
+			i := src.PixOffset(x, y)
+			src.Pix[i], src.Pix[i+1], src.Pix[i+2], src.Pix[i+3] = v, v, v, 0xff
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	if o := exifOrientation(withOrientation(buf.Bytes(), 3)); o != 3 {
+		t.Fatalf("orientation read as %d", o)
+	}
+	for _, tc := range []struct {
+		o        uint16
+		topLight bool
+	}{{1, false}, {3, true}} {
+		small, err := shrinkJPEG(withOrientation(buf.Bytes(), tc.o), 1280)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := jpeg.Decode(bytes.NewReader(small))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _, _, _ := img.At(433, 50).RGBA()
+		if light := r>>8 > 0x80; light != tc.topLight {
+			t.Fatalf("orientation %d: top pixel %#x", tc.o, r>>8)
+		}
+	}
+	if o := exifOrientation(buf.Bytes()); o != 1 {
+		t.Fatalf("no EXIF: orientation %d", o)
+	}
+}

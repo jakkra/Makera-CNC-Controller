@@ -3,6 +3,7 @@ package actioncam
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -166,7 +167,9 @@ const previewMaxWidth = 1280
 
 // shrinkJPEG box-averages src down by the smallest integer factor that
 // makes it at most maxWidth wide and re-encodes it. Small images are
-// returned unchanged.
+// returned unchanged. The camera does not turn the pixels when it is
+// mounted upside down: it sets the EXIF orientation (3 = turn 180°), which
+// the re-encode would drop, so the turn is applied to the pixels here.
 func shrinkJPEG(src []byte, maxWidth int) ([]byte, error) {
 	img, err := jpeg.Decode(bytes.NewReader(src))
 	if err != nil {
@@ -216,7 +219,7 @@ func shrinkJPEG(src []byte, maxWidth int) ([]byte, error) {
 		}
 	}
 	var out bytes.Buffer
-	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 85}); err != nil {
+	if err := jpeg.Encode(&out, orient(dst, exifOrientation(src)), &jpeg.Options{Quality: 85}); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -235,4 +238,84 @@ func (m *Manager) Preview() (Preview, error) {
 	p := m.preview
 	p.JPEG = append([]byte(nil), p.JPEG...)
 	return p, nil
+}
+
+// exifOrientation reads the EXIF orientation tag (1..8) of a JPEG, or 1
+// when there is none or it cannot be read.
+func exifOrientation(src []byte) int {
+	for i := 2; i+4 <= len(src) && src[i] == 0xFF; {
+		marker := src[i+1]
+		size := int(src[i+2])<<8 | int(src[i+3])
+		if marker == 0xDA || size < 2 || i+2+size > len(src) {
+			return 1
+		}
+		seg := src[i+4 : i+2+size]
+		if marker == 0xE1 && len(seg) > 14 && string(seg[:6]) == "Exif\x00\x00" {
+			return tiffOrientation(seg[6:])
+		}
+		i += 2 + size
+	}
+	return 1
+}
+
+func tiffOrientation(t []byte) int {
+	if len(t) < 8 {
+		return 1
+	}
+	var u16 func([]byte) uint16
+	var u32 func([]byte) uint32
+	switch string(t[:2]) {
+	case "II":
+		u16, u32 = binary.LittleEndian.Uint16, binary.LittleEndian.Uint32
+	case "MM":
+		u16, u32 = binary.BigEndian.Uint16, binary.BigEndian.Uint32
+	default:
+		return 1
+	}
+	off := int(u32(t[4:8]))
+	if off < 8 || off+2 > len(t) {
+		return 1
+	}
+	n := int(u16(t[off:]))
+	for k := 0; k < n; k++ {
+		e := off + 2 + 12*k
+		if e+12 > len(t) {
+			return 1
+		}
+		if u16(t[e:]) == 0x0112 {
+			if v := int(u16(t[e+8:])); v >= 1 && v <= 8 {
+				return v
+			}
+			return 1
+		}
+	}
+	return 1
+}
+
+// orient turns img upright for EXIF orientation 3 (180°), 6 (90° clockwise)
+// and 8 (90° counter-clockwise); mirrored orientations are left as they are.
+func orient(img *image.RGBA, o int) *image.RGBA {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	var out *image.RGBA
+	var to func(x, y int) (int, int)
+	switch o {
+	case 3:
+		out = image.NewRGBA(image.Rect(0, 0, w, h))
+		to = func(x, y int) (int, int) { return w - 1 - x, h - 1 - y }
+	case 6:
+		out = image.NewRGBA(image.Rect(0, 0, h, w))
+		to = func(x, y int) (int, int) { return h - 1 - y, x }
+	case 8:
+		out = image.NewRGBA(image.Rect(0, 0, h, w))
+		to = func(x, y int) (int, int) { return y, w - 1 - x }
+	default:
+		return img
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			nx, ny := to(x, y)
+			copy(out.Pix[out.PixOffset(nx, ny):out.PixOffset(nx, ny)+4], img.Pix[img.PixOffset(x, y):img.PixOffset(x, y)+4])
+		}
+	}
+	return out
 }
