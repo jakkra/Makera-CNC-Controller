@@ -51,7 +51,7 @@ func FFmpegLiveDecoder(path string, fps int, flip func() bool) LiveDecoder {
 		src := fmt.Sprintf("udp://0.0.0.0:%d?overrun_nonfatal=1&fifo_size=1000000&timeout=15000000", port)
 		cmd := exec.CommandContext(ctx, path,
 			"-nostdin", "-hide_banner", "-loglevel", "error",
-			"-fflags", "nobuffer+discardcorrupt", "-flags", "low_delay",
+			"-fflags", "nobuffer", "-flags", "low_delay",
 			"-probesize", "256000", "-analyzeduration", "1000000",
 			"-f", "mpegts", "-i", src,
 			"-an", "-sn", "-vf", filters, "-q:v", "6",
