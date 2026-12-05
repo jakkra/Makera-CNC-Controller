@@ -128,7 +128,7 @@ export function actionCamFileRows(files, limit = 20) {
       return {
         key: `${f.folder}/${f.name}`,
         title: f.name,
-        meta: [video ? "Video" : "Photo", fmtWhen(f.created_at), fmtSize(f.size_bytes)].filter(Boolean).join(" · "),
+        meta: [video ? "Video" : f.photos > 1 ? `Photo group · ${f.photos} photos` : "Photo", fmtWhen(f.created_at), fmtSize(f.size_bytes)].filter(Boolean).join(" · "),
         video,
         viewUrl: `${path}?inline=1`,
         downloadUrl: path,

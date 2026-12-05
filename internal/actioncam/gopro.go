@@ -429,6 +429,23 @@ type MediaFile struct {
 	Name      string    `json:"name"`
 	SizeBytes int64     `json:"size_bytes"`
 	CreatedAt time.Time `json:"created_at"`
+	// Photos is how many photos a group entry (burst or time-lapse photos,
+	// named G<group><first>.JPG) stands for; 0 for a single file.
+	Photos int `json:"photos,omitempty"`
+}
+
+// isGroupName tells a photo group entry (G0010009.JPG) from a single photo
+// (GOPR0001.JPG) or a video (GH010027.MP4).
+func isGroupName(name string) bool {
+	if len(name) != 12 || name[0] != 'G' || !strings.EqualFold(name[8:], ".JPG") {
+		return false
+	}
+	for _, r := range name[1:8] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // MediaList lists the files on the SD card, oldest first as the camera
@@ -445,6 +462,9 @@ func (c *Client) MediaList(ctx context.Context) ([]MediaFile, error) {
 				N   string `json:"n"`
 				Cre string `json:"cre"`
 				S   string `json:"s"`
+				G   string `json:"g"`
+				B   string `json:"b"`
+				L   string `json:"l"`
 			} `json:"fs"`
 		} `json:"media"`
 	}
@@ -463,6 +483,13 @@ func (c *Client) MediaList(ctx context.Context) ([]MediaFile, error) {
 			size, _ := strconv.ParseInt(f.S, 10, 64)
 			cre, _ := strconv.ParseInt(f.Cre, 10, 64)
 			file := MediaFile{Folder: dir.D, Name: f.N, SizeBytes: size}
+			if f.G != "" {
+				first, err1 := strconv.Atoi(f.B)
+				last, err2 := strconv.Atoi(f.L)
+				if err1 == nil && err2 == nil && last >= first {
+					file.Photos = last - first + 1
+				}
+			}
 			if cre > 0 {
 				// The camera reports its local wall clock as if it were UTC.
 				wall := time.Unix(cre, 0).UTC()
@@ -552,12 +579,17 @@ func safeMediaName(s string) bool {
 // DeleteMedia removes one file from the SD card through the camera's own
 // storage/delete command. The path goes in unescaped ("p=100GOPRO/x.MP4"),
 // as the camera expects; folder and name are checked against DCIM naming
-// first, so nothing else can reach the query.
+// first, so nothing else can reach the query. A photo group entry is
+// deleted with storage/delete/group, which removes every photo in it;
+// plain delete would take only the first.
 func (c *Client) DeleteMedia(ctx context.Context, folder, name string) error {
 	if !safeMediaName(folder) || !safeMediaName(name) {
 		return ErrInvalidMediaPath
 	}
-	const path = "/gp/gpControl/command/storage/delete"
+	path := "/gp/gpControl/command/storage/delete"
+	if isGroupName(name) {
+		path += "/group"
+	}
 	u := *c.base
 	u.Path = path
 	u.RawQuery = "p=" + folder + "/" + name

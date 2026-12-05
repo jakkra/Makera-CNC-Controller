@@ -72,6 +72,7 @@ func (c *Camera) mux(down func() bool) *http.ServeMux {
 	mux.HandleFunc("/gp/gpWebcam/", h(c.webcamCmd))
 	mux.HandleFunc("/gp/gpMediaList", h(c.mediaList))
 	mux.HandleFunc("/gp/gpControl/command/storage/delete", h(c.deleteMedia))
+	mux.HandleFunc("/gp/gpControl/command/storage/delete/group", h(c.deleteMedia))
 	mux.HandleFunc("/videos/DCIM/", h(c.mediaFile))
 	return mux
 }

@@ -276,6 +276,7 @@ test("recordings are listed newest first with play and download", async () => {
   assert.equal(rows[0].viewUrl, "/api/actioncam/media/100GOPRO/GH010027.MP4?inline=1");
   assert.equal(rows[0].downloadUrl, "/api/actioncam/media/100GOPRO/GH010027.MP4");
   assert.match(rows[0].meta, /^Video · .* · 128 MB$/);
+  assert.match(actionCamFileRows([{ folder: "100GOPRO", name: "G0010009.JPG", size_bytes: 25866770, photos: 11 }])[0].meta, /^Photo group · 11 photos · 26 MB$/);
   let recording = false;
   const h = makeHarness((url) => (url === "/api/actioncam/media" ? { files } : camState({ camera: { camera: { recording } } })));
   await h.cam.load();
