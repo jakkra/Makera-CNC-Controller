@@ -528,7 +528,11 @@ func TestSidecarSimulatesControllerJobAndDownloadsEndStock(t *testing.T) {
 	if _, err := c.Write(protocol.Encode(protocol.CmdCtrlMulti, []byte(protocol.PlayLine("/sd/gcodes/sidecar-slot.nc")))); err != nil {
 		t.Fatal(err)
 	}
-	stock := waitSidecarStockCut(t, srv.URL, time.Second)
+	// Wait for the slot centre itself: the first removed material appears at
+	// the plunge, before the cutter reaches X10 on a loaded machine.
+	stock := waitSidecarStockCut(t, srv.URL, 5*time.Second, func(s carveratest.StockState) bool {
+		return sidecarStockHeight(s, 10, 6) <= -36.8
+	})
 	if stock.RemovedVolumeMM3 <= 0 || sidecarStockHeight(stock, 10, 6) > -36.8 {
 		t.Fatalf("stock after run removed=%.3f center=%.3f", stock.RemovedVolumeMM3, sidecarStockHeight(stock, 10, 6))
 	}
@@ -607,7 +611,7 @@ func postSidecarJSON(t *testing.T, url, body string) {
 	}
 }
 
-func waitSidecarStockCut(t *testing.T, baseURL string, timeout time.Duration) carveratest.StockState {
+func waitSidecarStockCut(t *testing.T, baseURL string, timeout time.Duration, done func(carveratest.StockState) bool) carveratest.StockState {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var stock carveratest.StockState
@@ -626,7 +630,7 @@ func waitSidecarStockCut(t *testing.T, baseURL string, timeout time.Duration) ca
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if stock.RemovedVolumeMM3 > 0 {
+		if stock.RemovedVolumeMM3 > 0 && done(stock) {
 			return stock
 		}
 		time.Sleep(10 * time.Millisecond)

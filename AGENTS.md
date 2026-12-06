@@ -52,9 +52,33 @@ is the app core; **api** (HTTP/REST + SSE + embedded SPA) and **davfs**
 
 ```sh
 go build -mod=mod -o cnc-proxy ./cmd/proxy     # -mod=mod is REQUIRED
-go test -mod=mod -race ./...                    # full suite; keep it green
 go vet -mod=mod ./...
+
+# While working: only what the change touches.
+go test -mod=mod ./internal/jog/ ./internal/api/ -run 'Jog|Upload'
+node --test internal/api/web/jog.test.mjs internal/api/web/surface-jog.test.mjs
+
+# Once, when the change is done: the full suites.
+go test -mod=mod -race ./...
+node --test internal/api/web/
 ```
+
+- **Test time is expensive; spend it once.** While iterating, run only the
+  Go packages and UI test files for the code you changed, narrowed with
+  `-run` / `--test-name-pattern` where that helps. Run the full suites once,
+  at the end, not after every edit. On the Surface the full Go suite takes
+  about a minute without `-race` (`internal/api` and `internal/service`
+  dominate). In `app.test.mjs` the outline-geometry and field-probe
+  distribution tests take about four minutes, so they are skipped unless
+  `SENSEI_SLOW_TESTS=1` is set. Run them
+  (`SENSEI_SLOW_TESTS=1 node --test internal/api/web/app.test.mjs`) only when
+  changing outline geometry or field probing (`modules/outline-geometry.js`,
+  `modules/field-probing.js`, the outline modules).
+- **Keep the suites green.** A failing test is either fixed in the change that
+  broke it or deleted with a reason in the commit message; never leave it
+  failing for later agents to step around. Timing assertions are guards
+  against pathological slowdowns, so bound them for the Surface, not for a
+  fast workstation.
 
 - `-mod=mod` everywhere: `vendor/` holds the Makera suite, not Go vendoring,
   and tricks the toolchain otherwise. Go lives at `/usr/local/go/bin/go` on
@@ -196,7 +220,7 @@ Injection & control model (both modes — proxy alone OR with controller attache
   success, hidden retries that change behavior, and out-of-place controls as
   contract-ending defects.
 - **Race detector is the bar:** `go test -race ./...` green before declaring
-  done. New concurrency must respect the arbiter's `opMu` (the shared
+  done (once, at the end; see Build, test, run). New concurrency must respect the arbiter's `opMu` (the shared
   `client.Conn` is not concurrency-safe).
 - **Durability matters:** the store fsyncs through rename; cache writes stage
   to unique temp files and rename atomically. Keep that discipline for any new
