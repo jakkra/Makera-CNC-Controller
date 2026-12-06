@@ -20,6 +20,7 @@ export function createSurfaceActions({
   movementOwnedElsewhere = () => false,
   confirmRef = globalThis.confirm,
   toggleTapMoveArm = () => {},
+  autoArmMovement = () => false,
   getJog = () => ({}),
   surfaceJogBaseReady = () => false,
   surfaceJogReady = () => false,
@@ -124,6 +125,8 @@ export function createSurfaceActions({
       setStatusMessage("surface-jog", "Arm Movement after a fresh Idle or Pause status before jogging.", "error", { force: true });
       return false;
     }
+    // The held input starts moving once the arm is acknowledged.
+    if (!jog.armed) autoArmMovement();
     jog.surfaceInput = { axis, sign: sign < 0 ? -1 : 1 };
     jog.pad = "Surface";
     jog.deadman = true;

@@ -1,3 +1,5 @@
+import { movementJogReady } from "./jog.js";
+
 export function createJogView({
   stateFacade,
   documentRef,
@@ -61,7 +63,7 @@ export function createJogView({
     renderOriginButtons();
     const zStepDistance = document.getElementById("z-step-distance");
     if (zStepDistance) zStepDistance.disabled = !!jog.zStepPending || tapMoveTargetBusy() || tapOperationBusy;
-    const zStepReady = !!jog.caps?.enabled && jog.link === "online" && jog.armed && !jog.zStepPending && !tapMoveTargetBusy() && !tapOperationBusy;
+    const zStepReady = !!jog.caps?.enabled && jog.link === "online" && movementJogReady(jog) && !jog.zStepPending && !tapMoveTargetBusy() && !tapOperationBusy;
     const zStepBusy = !!jog.zStepPending || tapMoveTargetBusy() || tapOperationBusy;
     for (const button of document.querySelectorAll("[data-z-step-dir]")) {
       button.disabled = zStepBusy;

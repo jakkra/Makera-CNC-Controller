@@ -2,6 +2,8 @@
 // app.js/jog.js; this module only owns the stable DOM projection and the
 // per-device view choices around those actions.
 
+import { movementJogReady } from "./jog.js";
+
 export const SURFACE_VIEW_PREFERENCES_KEY = "cnc-proxy.surface-view-preferences.v1";
 
 export function defaultSurfaceViewPreferences() {
@@ -128,7 +130,7 @@ export function createSurfaceJogFeature({
   const machineActionState = getMachineActionState;
 
   function surfaceJogBaseReady() {
-    return !!state.jog.caps?.enabled && state.jog.link === "online" && state.jog.armed &&
+    return !!state.jog.caps?.enabled && state.jog.link === "online" && movementJogReady(state.jog) &&
       !getTapMoveTargetBusy() && !state.jog.zStepPending && !getPendingOriginOperation();
   }
 

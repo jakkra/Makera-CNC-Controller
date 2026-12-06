@@ -8,7 +8,10 @@ import {
   createJogFeature,
   syncJogAvailabilityFromMachine,
   movementArmAvailable,
+  movementAutoArmable,
+  movementJogReady,
 } from "./modules/jog.js";
+import { createJogEventHandler } from "./modules/jog-events.js";
 
 test("jog input comparison and deadman activity preserve thresholds", () => {
   const a = { deadman: true, slow: false, axes: { x: 0.2, y: 0, z: 0, a: 0 } };
@@ -178,4 +181,28 @@ test("fresh Pause enables manual movement while Run, Hold and stale Pause cannot
  jog.armed = true;
  syncJogAvailabilityFromMachine({state:"Pause", stale:false, age_ms:10, mpos:{x:0}}, jog);
  assert.equal(jog.availability.available, true);
+});
+
+test("movement arms itself only when the machine is free to jog", () => {
+  const ready = { armed: false, armPending: 0, armQueuedAction: "", caps: { enabled: true }, link: "online", availability: { available: true } };
+  assert.equal(movementAutoArmable(ready), true);
+  assert.equal(movementJogReady(ready), true);
+  assert.equal(movementAutoArmable({ ...ready, armed: true }), false, "already armed");
+  assert.equal(movementJogReady({ ...ready, armed: true }), true);
+  assert.equal(movementAutoArmable({ ...ready, armPending: 4 }), false, "an arm is on its way");
+  assert.equal(movementAutoArmable({ ...ready, link: "offline" }), false);
+  assert.equal(movementAutoArmable({ ...ready, caps: { enabled: false } }), false);
+  assert.equal(movementJogReady({ ...ready, availability: { available: false, reason: "busy" } }), false, "another UI holds movement");
+  assert.equal(movementJogReady({ ...ready, availability: { available: false, reason: "not_idle" } }), false, "the machine is running");
+});
+
+test("an idle disarm notice reaches the status feedback", () => {
+  const state = { jog: { armed: true, armPending: 0, tapFeedback: "", tapFeedbackKind: "" }, machine: {} };
+  const noop = () => {};
+  const apply = createJogEventHandler({ state, documentRef: { getElementById: () => null }, performanceRef: { now: () => 0 }, callbacks: new Proxy({}, { get: () => noop }) });
+  apply({ type: "state", armed: false, availability: { available: true } });
+  apply({ type: "notice", code: "idle_disarm", message: "Movement disarmed after 30s without jogging." });
+  assert.equal(state.jog.armed, false);
+  assert.equal(state.jog.tapFeedback, "Movement disarmed after 30s without jogging.");
+  assert.equal(state.jog.tapFeedbackKind, "ok");
 });

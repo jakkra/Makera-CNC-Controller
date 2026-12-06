@@ -10,6 +10,18 @@ export function sameJogAxes(a, b) { return ["x", "y", "z", "a"].every((axis) => 
 export function sameJogInput(a, b) { return !!a && !!b && a.deadman === b.deadman && a.slow === b.slow && sameJogAxes(a.axes, b.axes); }
 export function jogInputActive(input) { return !!input?.deadman && ["x", "y", "z", "a"].some((axis) => Math.abs(Number(input.axes?.[axis] || 0)) > JOG_INPUT_DEADZONE); }
 
+// Movement arms itself on the first jog (step button, held jog button, MPG or
+// gamepad deadman) and the server releases it again after a quiet spell. The
+// server still verifies fresh Idle status and position before the first move.
+export function movementAutoArmable(jog = {}) {
+  return !jog.armed && !jog.armPending && !jog.armQueuedAction && !!jog.caps?.enabled &&
+    jog.link === "online" && jog.availability?.available === true;
+}
+
+export function movementJogReady(jog = {}) {
+  return !!jog.armed || movementAutoArmable(jog);
+}
+
 export function syncJogAvailabilityFromMachine(machine, jog, movementOwnedElsewhere = () => false) {
   if (!jog?.caps?.enabled) return;
   if (movementOwnedElsewhere()) return;
@@ -31,7 +43,7 @@ export function syncJogAvailabilityFromMachine(machine, jog, movementOwnedElsewh
   } else if (!hasMPos) {
     availability = { available: false, reason: "stale_status", message: "Machine position is unavailable. Wait for a status report with MPos before jogging." };
   } else {
-    availability = { available: true, message: "Ready to arm jog." };
+    availability = { available: true, message: "Ready to jog; Movement arms on the first jog." };
   }
   jog.availability = availability;
   const error = jog.errorCode || jog.error;
@@ -56,7 +68,7 @@ export function movementArmLabel(jog = {}) {
   return "Arm Movement";
 }
 
-export function createJogFeature({ jogState, surfaceState, documentRef = globalThis.document, windowRef = globalThis, WebSocketCtor = windowRef.WebSocket, performanceRef = globalThis.performance, setTimeoutRef = globalThis.setTimeout, clearTimeoutRef = globalThis.clearTimeout, renderJog, renderMachine, renderSurfaceMPGWheel, setStatusMessage, applyJogEvent, failOutlineCaptureIntents, completeCommandDisarm, cancelWorkCoordinateMove, clearFieldProbeMove, hasPendingOriginOperation, originTargetLabel, clearOriginVerification, setOriginFeedback, tapMoveArmFailureText, toggleTapMoveArm, connectURL = null, clampAxis: clampAxisRef, currentGamepad, mappedAxis, buttonStates, buttonPressed, gamepadLabel, captureGamepadOutlineButton, handleGamepadOutlineButton, handleGamepadMacroButtons, sameButtonStates, resetMobileWorkAreaJog, getWorkarea, getUI, surfaceJogReady, sendSurfaceStep, stepZ } = {}) {
+export function createJogFeature({ jogState, surfaceState, documentRef = globalThis.document, windowRef = globalThis, WebSocketCtor = windowRef.WebSocket, performanceRef = globalThis.performance, setTimeoutRef = globalThis.setTimeout, clearTimeoutRef = globalThis.clearTimeout, renderJog, renderMachine, renderSurfaceMPGWheel, setStatusMessage, applyJogEvent, failOutlineCaptureIntents, completeCommandDisarm, cancelWorkCoordinateMove, clearFieldProbeMove, hasPendingOriginOperation, originTargetLabel, clearOriginVerification, setOriginFeedback, tapMoveArmFailureText, toggleTapMoveArm, autoArmMovement = () => false, connectURL = null, clampAxis: clampAxisRef, currentGamepad, mappedAxis, buttonStates, buttonPressed, gamepadLabel, captureGamepadOutlineButton, handleGamepadOutlineButton, handleGamepadMacroButtons, sameButtonStates, resetMobileWorkAreaJog, getWorkarea, getUI, surfaceJogReady, sendSurfaceStep, stepZ } = {}) {
   const state = { jog: jogState, surface: surfaceState, get ui() { return getUI?.() || {}; }, get workarea() { return getWorkarea?.() || {}; } }; const document = documentRef; const window = windowRef; const WebSocket = WebSocketCtor; const performance = performanceRef; const setTimeout = setTimeoutRef; const clearTimeout = clearTimeoutRef; const setStatus = setStatusMessage; const clampAxis = clampAxisRef || ((v) => Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0); const SURFACE_MPG_AUDIO_LOOKAHEAD_S = 0.01; const AudioContextCtor = windowRef.AudioContext || windowRef.webkitAudioContext; const navigatorRef = windowRef.navigator; let surfaceMPGAudioContext = null; let surfaceMPGAudioResume = null; let surfaceMPGNextClickTime = 0; let surfaceMPGFeedbackTimer = null;
   function jogURL() { return connectURL || ((window.location?.protocol === "https:" ? "wss:" : "ws:") + "//" + window.location?.host + "/api/jog/ws"); }
   function clearJogReconnect() { if (state.jog.reconnectTimer) { clearTimeout(state.jog.reconnectTimer); state.jog.reconnectTimer = null; } }
@@ -340,6 +352,7 @@ export function createJogFeature({ jogState, surfaceState, documentRef = globalT
       // WebSocket. This makes a release+button press in one sampled gamepad frame
       // freeze the endpoint of the released motion, never the previous position.
       if (state.jog.armed) sendJog({ type: "input", deadman, axes, slow });
+      else if (jogInputActive({ deadman, axes })) autoArmMovement();
       handleGamepadOutlineButton(buttons, capturingOutlineButton);
       handleGamepadMacroButtons(buttons, deadman);
       state.jog.buttons = buttons;

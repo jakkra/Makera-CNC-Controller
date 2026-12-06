@@ -9,6 +9,7 @@ export function createWorkMoveInteractions({
   getZStepFeed = () => 0,
   getJogLink = () => "",
   getJogArmed = () => false,
+  getJogAutoArmable = () => false,
   getJogTargetPending = () => 0,
   getJogTargetMotionPending = () => 0,
   getJogZStepPending = () => 0,
@@ -282,7 +283,7 @@ export function createWorkMoveInteractions({
       connectJog();
       return;
     }
-    if (!getJogArmed()) {
+    if (!getJogArmed() && !getJogAutoArmable()) {
       setTapFeedback("Arm Movement before moving Z.", "error");
       return;
     }

@@ -69,6 +69,9 @@ export function createJogEventHandler({ state, documentRef, performanceRef, call
           state.jog.errorCode = "";
         }
       }
+    } else if (ev.type === "notice" && ev.message) {
+      state.jog.tapFeedback = ev.message;
+      state.jog.tapFeedbackKind = "ok";
     } else if (ev.type === "status" && ev.status) {
       clearNotice("machine-status");
       state.jog.statusRevision = (Number(state.jog.statusRevision) || 0) + 1;

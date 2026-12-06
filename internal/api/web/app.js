@@ -26,7 +26,7 @@ import { apiFileURL, basename, cleanRelPath, dirname, joinRelPath, parentRelPath
 import { fmtActiveTool, toolDisplayName, validToolID } from "./modules/tooling.js";
 import { createMachineStatusFeature } from "./modules/machine-status.js";
 import { createMachineCommands } from "./modules/machine-commands.js";
-import { createJogFeature, JOG_INPUT_DEADZONE, jogInputActive, movementArmAvailable as movementArmAvailableState, movementArmLabel as movementArmLabelState, syncJogAvailabilityFromMachine as syncJogAvailabilityState } from "./modules/jog.js";
+import { createJogFeature, JOG_INPUT_DEADZONE, jogInputActive, movementAutoArmable, movementArmAvailable as movementArmAvailableState, movementArmLabel as movementArmLabelState, syncJogAvailabilityFromMachine as syncJogAvailabilityState } from "./modules/jog.js";
 import { createJogView } from "./modules/jog-view.js";
 import { createGamepadControls } from "./modules/gamepad-controls.js";
 import { createSurfaceControls } from "./modules/surface-controls.js";
@@ -465,6 +465,7 @@ const surfaceActions = createSurfaceActions({
   movementOwnedElsewhere: (...args) => movementOwnedElsewhere(...args),
   confirmRef: (message) => confirm(message),
   toggleTapMoveArm: (...args) => toggleTapMoveArm(...args),
+  autoArmMovement: (...args) => autoArmMovement(...args),
   surfaceJogBaseReady,
   surfaceJogReady,
   surfaceStepDistance,
@@ -516,6 +517,7 @@ const workMoveInteractions = createWorkMoveInteractions({
   getZStepFeed: () => surfaceZStepFeed(state.surface, state.jog.caps),
   getJogLink: () => state.jog.link,
   getJogArmed: () => state.jog.armed,
+  getJogAutoArmable: () => movementAutoArmable(state.jog),
   getJogTargetPending: () => state.jog.targetPending,
   getJogTargetMotionPending: () => state.jog.targetMotionPending,
   getJogZStepPending: () => state.jog.zStepPending,
@@ -586,6 +588,7 @@ const jogFeature = createJogFeature({
   setOriginFeedback: (...args) => originProbing.setOriginFeedback(...args),
   tapMoveArmFailureText,
   toggleTapMoveArm,
+  autoArmMovement,
   clampAxis,
   currentGamepad,
   mappedAxis,
@@ -656,7 +659,7 @@ const surfaceControls = createSurfaceControls({
         !!jog.zProbePending || !!jog.probe3DPending || !!state.outline.fieldProbePending || hasPendingOriginOperation();
       return {
         armed: jog.armed, armAvailable: !state.readOnly && movementArmAvailable(), armPending: jog.armPending,
-        ready: !state.readOnly && !busy && !jog.inputSuspended && !jog.deadman && surfaceJogReady() &&
+        ready: !state.readOnly && !busy && !jog.inputSuspended && !jog.deadman && jog.armed && surfaceJogReady() &&
           ["Idle", "Pause"].includes(machineActionState()),
         busy,
       };
@@ -2378,6 +2381,17 @@ function flushQueuedTapMoveArm() {
   const action = state.jog.armQueuedAction;
   if (!action || state.jog.armPending || state.jog.link !== "online") return false;
   return sendTapMoveArmAction(action);
+}
+
+// autoArmMovement arms Movement for a jog the operator started: a step, a held
+// jog button or the gamepad deadman. The server verifies fresh Idle status and
+// position before the first move, exactly like the Arm button.
+function autoArmMovement() {
+  if (state.readOnly || !movementAutoArmable(state.jog) || hasPendingOriginOperation()) return false;
+  const now = Date.now();
+  if (now - (Number(state.jog.autoArmAt) || 0) < 2000) return false;
+  state.jog.autoArmAt = now;
+  return sendTapMoveArmAction("arm");
 }
 
 function toggleTapMoveArm() {

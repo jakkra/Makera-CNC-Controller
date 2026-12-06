@@ -330,6 +330,15 @@ func (s *Server) doUpload(w http.ResponseWriter, req *http.Request, remote strin
 		s.mapError(w, err)
 		return
 	}
+	// Movement holds the machine's only connection while armed; release it so
+	// the new file reaches the machine now, as a WebDAV save already does.
+	if s.jog != nil {
+		ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
+		if err := s.jog.DisarmActive(ctx); err != nil {
+			log.Printf("upload: saved %s but could not disarm movement for sync: %v", remote, err)
+		}
+		cancel()
+	}
 	writeJSON(w, http.StatusCreated, entry)
 }
 

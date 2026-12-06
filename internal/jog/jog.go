@@ -30,6 +30,7 @@ const (
 	CodeControllerWaiting = "controller_waiting"
 	CodeMachineError      = "machine_error"
 	CodeUnauthorized      = "unauthorized"
+	CodeIdleDisarm        = "idle_disarm"
 
 	deadzone        = 0.12
 	slowScale       = 0.2
@@ -66,14 +67,18 @@ const (
 
 // Config controls the jog engine.
 type Config struct {
-	Enabled         bool
-	MaxXYMMMin      float64
-	MaxZMMMin       float64
-	MaxZStepMMMin   float64
-	MaxADegMin      float64
-	Tick            time.Duration
-	StatusInterval  time.Duration
-	DeadmanTimeout  time.Duration
+	Enabled        bool
+	MaxXYMMMin     float64
+	MaxZMMMin      float64
+	MaxZStepMMMin  float64
+	MaxADegMin     float64
+	Tick           time.Duration
+	StatusInterval time.Duration
+	DeadmanTimeout time.Duration
+	// IdleDisarm releases the machine connection after this long without a
+	// jog, so file transfers and jobs never wait on a forgotten armed
+	// Movement. Zero uses the default; a negative value keeps the lease.
+	IdleDisarm      time.Duration
 	MotionPrimitive MotionPrimitive
 	SoftLimits      func() SoftLimits
 	Log             Logger
@@ -119,6 +124,7 @@ func DefaultConfig() Config {
 		Tick:            20 * time.Millisecond,
 		StatusInterval:  100 * time.Millisecond,
 		DeadmanTimeout:  minDeadmanTimeout,
+		IdleDisarm:      30 * time.Second,
 		MotionPrimitive: MotionPrimitiveInstant,
 	}
 }
@@ -155,6 +161,9 @@ func (c Config) normalize() Config {
 	}
 	if c.DeadmanTimeout < minDeadmanTimeout {
 		c.DeadmanTimeout = minDeadmanTimeout
+	}
+	if c.IdleDisarm == 0 {
+		c.IdleDisarm = d.IdleDisarm
 	}
 	switch c.MotionPrimitive {
 	case "", MotionPrimitiveInstant:
@@ -618,6 +627,9 @@ type Session struct {
 	lastAlarmRaw    string
 	lastMotionLog   time.Time
 	targetPending   *pendingTarget
+	// lastActivity is the last arm, command or held jog input; an armed
+	// session that stays quiet past Config.IdleDisarm is released.
+	lastActivity time.Time
 }
 
 // Events streams server messages until the session closes.
@@ -721,6 +733,9 @@ func (s *Session) SetInput(in Input) {
 	s.mu.Lock()
 	s.latest = in
 	s.haveInput = true
+	if in.Deadman && (response(in.Axes.X) != 0 || response(in.Axes.Y) != 0 || response(in.Axes.Z) != 0 || response(in.Axes.A) != 0) {
+		s.lastActivity = in.At
+	}
 	s.mu.Unlock()
 	s.admissionMu.Unlock()
 }
@@ -855,6 +870,7 @@ func (s *Session) run() {
 		case <-tick.C:
 			if s.hasLease() {
 				s.motionTick()
+				s.disarmIfIdle()
 			}
 		}
 	}
@@ -867,6 +883,19 @@ func (s *Session) handleCommand(cmd command) {
 	if (cmd.typ == "step" || cmd.typ == "target" || cmd.typ == "origin" || cmd.typ == "machine_origin") && s.mgr.jobActionActive() {
 		s.emit(Event{Type: "error", Seq: cmd.seq, Code: CodeBusy, Message: "a job action is in progress"})
 		return
+	}
+	switch cmd.typ {
+	case "step", "target", "origin", "machine_origin", "control":
+		s.touchActivity()
+	}
+	// A step arms Movement by itself: arming verifies fresh Idle status and
+	// position through the exclusive connection exactly as the Arm button does.
+	if cmd.typ == "step" && !s.hasLease() {
+		s.handleArm(0)
+		if !s.hasLease() {
+			s.emit(Event{Type: "error", Seq: cmd.seq, Code: CodeBusy, Message: "movement could not be armed for this step"})
+			return
+		}
 	}
 	switch cmd.typ {
 	case "arm":
@@ -1466,6 +1495,7 @@ func (s *Session) handleArm(seq int64) {
 	s.nextStatusAt = time.Time{}
 	s.armed = true
 	s.haveInput = false
+	s.lastActivity = now
 	s.lastStatus = st
 	s.lastStatusAt = now
 	s.planned = copyAxes(st.MPos)
@@ -2747,6 +2777,35 @@ func (s *Session) failLease(code string, err error) {
 	s.release(err)
 	s.emit(Event{Type: "error", Code: code, Message: err.Error()})
 	s.emitState(0)
+}
+
+func (s *Session) touchActivity() {
+	now := s.mgr.now()
+	s.mu.Lock()
+	s.lastActivity = now
+	s.mu.Unlock()
+}
+
+// disarmIfIdle releases the machine connection after Config.IdleDisarm
+// without a jog, so file transfers and other work never wait on a forgotten
+// armed Movement. A paused job keeps its lease: resuming it settles the jog.
+func (s *Session) disarmIfIdle() {
+	idle := s.mgr.cfg.IdleDisarm
+	if idle <= 0 || s.pausedJob.Load() {
+		return
+	}
+	now := s.mgr.now()
+	s.mu.Lock()
+	quiet := s.lease != nil && !s.lastActivity.IsZero() && now.Sub(s.lastActivity) >= idle &&
+		s.targetPending == nil && !now.Before(s.queuedUntil) && !s.statusInFlight &&
+		!motionInputActive(s.haveInput, s.latest, now, s.mgr.cfg)
+	s.mu.Unlock()
+	if !quiet {
+		return
+	}
+	s.release(nil)
+	s.emitState(0)
+	s.emit(Event{Type: "notice", Code: CodeIdleDisarm, Message: fmt.Sprintf("Movement disarmed after %s without jogging.", idle.Round(time.Second))})
 }
 
 func (s *Session) hasLease() bool {
