@@ -1,5 +1,6 @@
 import { createProbe3DPicker } from "./probe-3d-picker.js";
 import { createEdgeProbing } from "./probe-edge.js";
+import { createFlattenA } from "./flatten-a.js";
 
 export function createOriginProbing({
   documentRef = document, getMachine = () => ({}), getUI = () => ({}), getJog = () => ({}),
@@ -9,6 +10,7 @@ export function createOriginProbing({
   currentWorkOrigin, currentAxisValues, axisValue, fmtCoord, finiteOr, newID, tapMoveTargetBusy,
   isProbeToolActive, is3DProbeToolActive, controlLocallyOwned, setSoftDisabled, setTextIfChanged,
   setElementBusy, setStatusMessage, setTapFeedback, clampNumber, refreshMachine = pollMachine, renderWorkArea = () => {},
+  getSavedPositions = () => ({}),
   setTimeoutRef = setTimeout, clearTimeoutRef = clearTimeout,
 } = {}) {
   const document = documentRef;
@@ -19,6 +21,11 @@ export function createOriginProbing({
     document, getMachine, getJog, machineReady: machineReadyForOriginSet,
     hasOtherMotion: () => tapMoveTargetBusy() || hasPendingOriginOperation(),
     request, pollMachine, renderJog, renderWorkArea, setStatusMessage,
+  });
+  const flattenA = createFlattenA({
+    document, getSavedPositions, getMachine, getJog, machineReady: machineReadyForOriginSet,
+    hasOtherMotion: () => tapMoveTargetBusy() || hasPendingOriginOperation() || getOutline().fieldProbePending,
+    request, pollMachine, renderJog, setStatusMessage,
   });
   const state = {
     get machine() { return getMachine(); },
@@ -68,6 +75,7 @@ function renderOriginButtons() {
     setTextIfChanged(probe3D, probe3DPending ? "Probing..." : "3D Probe");
   }
   edgeProbing.renderButtons(busy, apiReady);
+  flattenA.render(busy, probeReady);
   for (const id of ["origin-set-xyz-open", "origin-set-open", "origin-presets-open"]) {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = busy;
@@ -892,6 +900,7 @@ function recallSelectedOrigin() {
     bindButtonAction(document.getElementById("origin-probe-z"), runAutoZProbe);
     bindButtonAction(document.getElementById("origin-probe-3d"), openProbe3D);
     edgeProbing.bind(bindButtonAction);
+    flattenA.bind(bindButtonAction);
     bindButtonAction(document.getElementById("probe-3d-close"), closeProbe3D);
     bindButtonAction(document.getElementById("probe-3d-cancel"), closeProbe3D);
     bindButtonAction(document.getElementById("probe-3d-run"), runProbe3D);

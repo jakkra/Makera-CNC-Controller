@@ -160,6 +160,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tool/drop", s.dropCurrentTool)           // runs M6T-1
 	mux.HandleFunc("POST /api/tool/calibrate", s.calibrateCurrentTool) // starts M491
 	mux.HandleFunc("POST /api/probe/edge", s.probeEdge)
+	mux.HandleFunc("POST /api/probe/flatten-a", s.measureFlattenA)
+	mux.HandleFunc("POST /api/probe/flatten-a/apply", s.applyFlattenA)
 	mux.HandleFunc("POST /api/probe/z", s.probeZ)                 // one serialized Z probe
 	mux.HandleFunc("POST /api/probe/auto-z", s.autoZProbe)        // controller-style M495 auto Z probe
 	mux.HandleFunc("POST /api/probe/floor", s.floorZProbe)        // verified floor Z zero + safe retract
@@ -530,6 +532,34 @@ func (s *Server) probeZ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) measureFlattenA(w http.ResponseWriter, r *http.Request) {
+	var body service.FlattenARequest
+	if !s.decodeJSON(w, r, &body) {
+		return
+	}
+	result, err := s.svc.MeasureFlattenA(body)
+	if err != nil {
+		s.mapError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) applyFlattenA(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PlanID string `json:"plan_id"`
+	}
+	if !s.decodeJSON(w, r, &body) {
+		return
+	}
+	result, err := s.svc.ApplyFlattenA(body.PlanID)
+	if err != nil {
+		s.mapError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) autoZProbe(w http.ResponseWriter, r *http.Request) {

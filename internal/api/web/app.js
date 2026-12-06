@@ -683,6 +683,7 @@ const surfaceControls = createSurfaceControls({
 const originProbing = createOriginProbing({
   documentRef: document,
   getMachine: () => state.machine,
+  getSavedPositions: surfaceSavedPositions.positions,
   getUI: () => state.ui,
   getJog: () => state.jog,
   getActiveTab: () => state.activeTab,

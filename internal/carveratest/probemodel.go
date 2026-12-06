@@ -85,7 +85,8 @@ type ModelPlacementUpdate struct {
 
 func (m *FakeMachine) applyProbeMoveLocked(command string, values map[byte]float64, has map[byte]bool, hasG53 bool) {
 	now := time.Now()
-	calibrationProbe := isFakeCalibrationProbe(command)
+	subcode := fakeProbeSubcode(command)
+	calibrationProbe := subcode == 6
 	m.advanceMotionLocked(now)
 	bracketed, state, fields, ok := parseFakeStatus(m.status)
 	if !ok {
@@ -123,7 +124,7 @@ func (m *FakeMachine) applyProbeMoveLocked(command string, values map[byte]float
 			axisCount++
 			if hasG53 {
 				target[idx] = targetValue
-			} else if m.absolute {
+			} else if m.absolute && subcode != 3 {
 				target[idx] = targetValue + wco[idx]
 			} else {
 				target[idx] += targetValue
@@ -143,8 +144,15 @@ func (m *FakeMachine) applyProbeMoveLocked(command string, values map[byte]float
 			m.curToolMZ = contact.Z
 		}
 	}
-	finalM := []float64{contact.X, contact.Y, contact.Z}
-	finalW := []float64{contact.X - wco[0], contact.Y - wco[1], contact.Z - wco[2]}
+	// A straight probe only moves XYZ. Keep any rotary positions in the status.
+	finalM := append([]float64{contact.X, contact.Y, contact.Z}, mpos[3:]...)
+	finalW := append([]float64{contact.X - wco[0], contact.Y - wco[1], contact.Z - wco[2]}, wpos[3:]...)
+	if step := m.probeRotaryStep; step > 0 && len(finalM) > 3 && len(finalW) > 3 {
+		// Firmware refreshes machine positions from the actuators at probe end.
+		angle := math.Round(finalM[3]/step) * step
+		finalW[3] += angle - finalM[3]
+		finalM[3] = angle
+	}
 	applyFakeAxesToFields(&fields, finalM, finalW)
 	if state == "Run" {
 		state = "Idle"
@@ -159,17 +167,17 @@ func (m *FakeMachine) applyProbeMoveLocked(command string, values map[byte]float
 	}
 }
 
-func isFakeCalibrationProbe(command string) bool {
+func fakeProbeSubcode(command string) int {
 	for _, w := range parseFakeGcodeWords(stripFakeGcodeComments(command)) {
 		if w.letter != 'G' {
 			continue
 		}
 		code, subcode := splitFakeGCode(w.value)
-		if code == 38 && subcode == 6 {
-			return true
+		if code == 38 {
+			return subcode
 		}
 	}
-	return false
+	return 0
 }
 
 func (m *FakeMachine) firstCalibrationContactLocked(start, end fakeVec3) (fakeVec3, bool, string) {

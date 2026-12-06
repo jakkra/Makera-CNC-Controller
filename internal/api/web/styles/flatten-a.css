@@ -1,0 +1,6 @@
+  #flatten-a-panel { --probe-3d-control-h: 44px; --probe-3d-label-h: 14px; display: grid; align-content: start; gap: 8px; margin-top: 8px; }
+  #flatten-a-panel[hidden] { display: none; }
+  #flatten-a-panel p { margin: 0; }
+  #flatten-a-panel .probe-3d-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #flatten-a-panel .probe-3d-fields select { width: 100%; min-width: 0; min-height: var(--probe-3d-control-h); }
+  #flatten-a-run { height: 44px; min-height: 44px; width: 100%; justify-content: center; }

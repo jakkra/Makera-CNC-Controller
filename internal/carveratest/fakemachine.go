@@ -56,6 +56,8 @@ type FakeMachine struct {
 	uploadPacketSizes   []int             // packet sizes advertised by upload senders
 	unlockDoesNotClear  bool              // test hook: $X replies but leaves status unchanged
 	m999DoesNotClear    bool              // test hook: M999 replies but leaves status unchanged
+	probeContactState   string            // test hook: state reported while stationary on a triggered probe
+	probeRotaryStep     float64           // test hook: actuator step used when refreshing A after probing
 	transferActive      bool              // firmware has one global upload/download conversation
 	holdActive          bool              // feed hold freezes simulated motion/program time
 	holdStarted         time.Time
@@ -220,6 +222,18 @@ func (m *FakeMachine) SetProbeReplyDelay(d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.probeReplyDelay = d
+}
+
+func (m *FakeMachine) SetProbeContactState(state string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.probeContactState = state
+}
+
+func (m *FakeMachine) SetProbeRotaryStep(degrees float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.probeRotaryStep = degrees
 }
 
 // SetDropStatusReplies makes the fake ignore `?` status polls. It is a test
@@ -2484,6 +2498,15 @@ func (m *FakeMachine) statusAtLocked(now time.Time) string {
 		return m.status
 	}
 	m.advanceProgramLocked(now)
+	if m.probeContactState != "" && len(m.motion) == 0 && m.lastProbe != nil && m.lastProbe.Hit {
+		bracketed, state, fields, ok := parseFakeStatus(m.status)
+		if i := findFakeStatusField(fields, "MPos"); ok && state == "Idle" && i >= 0 {
+			mpos, _ := parseFakeAxisList(fields[i].value)
+			if len(mpos) >= 3 && math.Abs(mpos[2]-m.lastProbe.Machine.Z) < 0.001 {
+				return formatFakeStatus(bracketed, m.probeContactState, fields)
+			}
+		}
+	}
 	return m.status
 }
 

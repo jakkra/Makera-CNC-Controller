@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="styles/files.css">
 <link rel="stylesheet" href="styles/mobile.css">
 <link rel="stylesheet" href="styles/actioncam.css">
+<link rel="stylesheet" href="styles/flatten-a.css">
 </head>
 <body>
 <template id="machine-readout-template">
@@ -692,7 +693,20 @@
                         <button type="button" id="origin-probe-angle">Measure angle</button>
                         <button type="button" id="origin-probe-fit" data-fit-probe>Fit Probe</button>
                         <button type="button" id="origin-probe-tool" disabled>Fit 3D Probe</button>
+                        <button type="button" id="flatten-a-open" aria-expanded="false" aria-controls="flatten-a-panel">Flatten A-axis</button>
                       </div>
+                      <section id="flatten-a-panel" aria-labelledby="flatten-a-open" hidden>
+                        <p id="flatten-a-setup" class="machining-help">In Jog, save two points at the same X with the fitted probe 3–5 mm above the face at each point. The saved Z is the probe start height.</p>
+                        <div class="probe-3d-fields">
+                          <label class="probe-3d-field"><span>First position</span><select id="flatten-a-first"></select></label>
+                          <label class="probe-3d-field"><span>Second position</span><select id="flatten-a-second"></select></label>
+                          <label class="probe-3d-field"><span>Z search (mm)</span><input id="flatten-a-depth" type="number" min="0.1" max="90" step="0.1" value="10" inputmode="decimal" required></label>
+                        </div>
+                        <p id="flatten-a-before" class="probe-edge-result" hidden></p>
+                        <p id="flatten-a-after" class="probe-edge-result" hidden></p>
+                        <p id="flatten-a-clearance" class="machining-help" hidden>Check that the chuck and plate can rotate freely with the probe at Safe Z.</p>
+                        <button type="button" id="flatten-a-run" class="primary">Measure points</button>
+                      </section>
                     </div>
                   </div>
                 </div>

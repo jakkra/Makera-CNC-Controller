@@ -114,6 +114,9 @@ type Service struct {
 	activeMu    sync.Mutex
 	activeGcode activeGcodeState
 
+	// Only accessed inside the arbiter's serialized machine transaction.
+	flattenAPlan *flattenAPlan
+
 	activeProbeMu          sync.Mutex
 	activeProbeInFlight    bool
 	activeProbeLast        time.Time
@@ -2450,7 +2453,10 @@ const (
 	traceStatusMinTimeout   = 5 * time.Second
 	traceStatusMaxTimeout   = 2 * time.Minute
 	tracePositionTolerance  = 0.05
-	probeIdleTimeout        = 2 * time.Minute
+	// Z1 reports its actuator position after a probe. Allow one rotary
+	// motor step (0.0125° at the firmware default) plus display rounding.
+	traceRotaryTolerance = 0.013
+	probeIdleTimeout     = 2 * time.Minute
 )
 
 // RecoveryResult is returned by explicit alarm-recovery actions so operators
@@ -3319,7 +3325,11 @@ func transientStatusPollError(err error) bool {
 func traceTargetReached(actual, target machine.AxisValues) bool {
 	for axis, want := range target {
 		got, ok := finiteAxisValue(actual, axis)
-		if !ok || math.Abs(got-want) > tracePositionTolerance {
+		tolerance := tracePositionTolerance
+		if axis == "a" {
+			tolerance = traceRotaryTolerance
+		}
+		if !ok || math.Abs(got-want) > tolerance {
 			return false
 		}
 	}
@@ -3328,7 +3338,7 @@ func traceTargetReached(actual, target machine.AxisValues) bool {
 
 func traceTargetLabel(target machine.AxisValues) string {
 	parts := make([]string, 0, 3)
-	for _, axis := range []string{"x", "y", "z"} {
+	for _, axis := range []string{"x", "y", "z", "a"} {
 		if value, ok := finiteAxisValue(target, axis); ok {
 			parts = append(parts, fmt.Sprintf("%s %.4f", strings.ToUpper(axis), value))
 		}
