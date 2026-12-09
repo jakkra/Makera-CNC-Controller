@@ -74,6 +74,11 @@ func (w *BlueZWaker) Wake(ctx context.Context) error {
 	}
 	conn, err := dbus.ConnectSystemBus(dbus.WithContext(ctx))
 	if err != nil {
+		// The bus connection closes when ctx ends, which surfaces as a bare
+		// "use of closed network connection"; report the timeout instead.
+		if ctx.Err() != nil {
+			return fmt.Errorf("ble: the GoPro did not wake before the time limit (is it switched off or out of power?): %w", ctx.Err())
+		}
 		return fmt.Errorf("ble: system bus: %w", err)
 	}
 	defer conn.Close()
