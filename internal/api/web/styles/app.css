@@ -717,6 +717,9 @@
   .numeric-keypad-keys [data-key="0"] { grid-area: k0; } .numeric-keypad-keys [data-key="."] { grid-area: dot; } .numeric-keypad-keys [data-key="sign"] { grid-area: sign; }
   .numeric-keypad-keys [data-key="back"] { grid-area: back; } .numeric-keypad-keys [data-key="clear"] { grid-area: clear; font-size: 16px; }
   .numeric-keypad-keys [data-key="cancel"] { grid-area: cancel; font-size: 16px; } .numeric-keypad-keys [data-key="ok"] { grid-area: ok; font-size: 18px; }
+  .numeric-keypad-page { position: fixed; left: 50%; bottom: 0; z-index: 1000; width: min(440px, 100vw); transform: translateX(-50%); border: 1px solid var(--accent); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; }
+  .numeric-keypad-invalid .numeric-keypad-label { color: var(--warn); }
+  dialog.keypad-open { overflow-y: auto; }
   input.keypad-target { outline: 2px solid var(--accent); outline-offset: 1px; }
   input[data-keypad="true"] { cursor: pointer; caret-color: transparent; }
   #machining-view { overflow-x: hidden; overscroll-behavior: contain; touch-action: pan-y; }

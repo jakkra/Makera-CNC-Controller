@@ -40,7 +40,7 @@ import { createSurfaceFacing } from "./modules/surface-facing.js";
 import { createAlignmentHoles } from "./modules/alignment-holes.js";
 import { createMachiningView } from "./modules/machining-view.js";
 import { keepFieldsAboveKeyboard } from "./modules/touch-keyboard.js";
-import { attachNumericKeypad } from "./modules/numeric-keypad.js";
+import { attachNumericKeypads } from "./modules/numeric-keypad.js";
 import { createCameraImageControls } from "./modules/camera-image.js";
 import { createOutlineCaptureOperations } from "./modules/outline-capture-operations.js";
 import { createOutlineCoordination } from "./modules/outline-coordination.js";
@@ -2649,10 +2649,8 @@ function init() {
   alignmentHoles.bind(bindButtonAction);
   machiningView.bind();
   createCameraImageControls({ document, request, setStatusMessage }).bind();
-  for (const id of ["surface-facing-modal", "alignment-holes-modal"]) {
-    keepFieldsAboveKeyboard(document.getElementById(id));
-    attachNumericKeypad(document.getElementById(id), { enabled: () => isSurfaceKiosk() });
-  }
+  for (const id of ["surface-facing-modal", "alignment-holes-modal"]) keepFieldsAboveKeyboard(document.getElementById(id));
+  attachNumericKeypads(document, { enabled: () => isSurfaceKiosk() });
   machiningView.restoreSession();
   surfaceShell.bindInteractions({ bindButtonAction });
   for (const button of document.querySelectorAll("[data-spindle-fan]")) {

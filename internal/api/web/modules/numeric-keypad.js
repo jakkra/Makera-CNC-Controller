@@ -1,7 +1,8 @@
 // An on-page number pad for touch screens. The Surface's system keyboard has
-// to be swiped up, which takes focus away from the field, so number fields in
-// these dialogs open this pad instead. It lives inside the dialog so it works
-// in the dialog's top layer, and writes back through normal input events.
+// to be swiped up, which takes focus away from the field, so number fields open
+// this pad instead. Each dialog gets its own pad so it works in the dialog's top
+// layer; fields on the page itself share one pad attached to the body. It writes
+// back through normal input events.
 
 // Pure editing rules, shared with the tests.
 export function keypadPress(buffer, key, { allowNegative = true } = {}) {
@@ -34,15 +35,22 @@ export function allowsNegative(input) {
 
 function fieldLabel(input) {
   const label = input.labels?.[0] || input.closest("label");
-  const text = (label?.childNodes?.length ? [...label.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(" ") : label?.textContent) || input.getAttribute("aria-label") || "";
+  const own = [...(label?.childNodes || [])].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(" ").trim();
+  const text = own || label?.textContent || input.getAttribute("aria-label") || "";
   return text.replace(/\s+/g, " ").trim() || "Value";
 }
 
+// The pad that owns a field: the nearest dialog, otherwise the page.
+function ownedBy(host, input) {
+  return (input.closest("dialog") || input.ownerDocument.body) === host;
+}
+
 export function attachNumericKeypad(dialog, { enabled = () => true } = {}) {
-  if (!dialog || dialog.querySelector(".numeric-keypad")) return null;
+  if (!dialog || dialog.querySelector(":scope > .numeric-keypad")) return null;
   const document = dialog.ownerDocument;
+  const page = dialog === document.body;
   const pad = document.createElement("div");
-  pad.className = "numeric-keypad";
+  pad.className = page ? "numeric-keypad numeric-keypad-page" : "numeric-keypad";
   pad.hidden = true;
   pad.setAttribute("role", "group");
   pad.setAttribute("aria-label", "Number pad");
@@ -73,13 +81,14 @@ export function attachNumericKeypad(dialog, { enabled = () => true } = {}) {
     target = input;
     buffer = input.value;
     label.textContent = fieldLabel(input);
+    pad.classList.remove("numeric-keypad-invalid");
     // Grey out +/− where the field only takes zero or positive values.
     pad.querySelector('[data-key="sign"]').disabled = !allowsNegative(input);
     input.classList.add("keypad-target");
     pad.hidden = false;
     dialog.classList.add("keypad-open");
     show();
-    input.scrollIntoView?.({ block: "nearest" });
+    input.scrollIntoView?.({ block: page ? "center" : "nearest" });
   }
 
   function close() {
@@ -89,10 +98,31 @@ export function attachNumericKeypad(dialog, { enabled = () => true } = {}) {
     dialog.classList.remove("keypad-open");
   }
 
+  // Read-only fields skip native validation, so check the range here and keep
+  // the pad open with the browser's message when it is outside it.
+  function invalidMessage(input, value) {
+    const previous = input.value;
+    input.readOnly = false;
+    input.value = value;
+    const { badInput, rangeOverflow, rangeUnderflow, valueMissing } = input.validity;
+    // Step is not enforced: min="0.1" with the default step would refuse 42.
+    const message = badInput || rangeOverflow || rangeUnderflow || valueMissing ? input.validationMessage : "";
+    input.value = previous;
+    input.readOnly = true;
+    return message;
+  }
+
   function commit() {
     const input = target;
+    if (!input) return close();
+    const message = invalidMessage(input, buffer);
+    if (message) {
+      label.textContent = message;
+      pad.classList.add("numeric-keypad-invalid");
+      return;
+    }
     close();
-    if (!input || input.value === buffer) return;
+    if (input.value === buffer) return;
     input.value = buffer;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -103,6 +133,7 @@ export function attachNumericKeypad(dialog, { enabled = () => true } = {}) {
   function prepare() {
     const on = enabled();
     for (const input of dialog.querySelectorAll(NUMBER_FIELD)) {
+      if (!ownedBy(dialog, input)) continue;
       if (on) {
         input.readOnly = true;
         input.dataset.keypad = "true";
@@ -115,7 +146,7 @@ export function attachNumericKeypad(dialog, { enabled = () => true } = {}) {
 
   dialog.addEventListener("click", (event) => {
     const input = event.target?.closest?.(NUMBER_FIELD);
-    if (!input || !dialog.contains(input) || input.disabled || input.dataset.keypad !== "true") return;
+    if (!input || !ownedBy(dialog, input) || input.disabled || input.dataset.keypad !== "true") return;
     event.preventDefault();
     open(input);
   });
@@ -126,11 +157,25 @@ export function attachNumericKeypad(dialog, { enabled = () => true } = {}) {
     if (key === "ok") return commit();
     if (key === "cancel") return close();
     buffer = keypadPress(buffer, key, { allowNegative: allowsNegative(target) });
+    if (pad.classList.contains("numeric-keypad-invalid")) {
+      pad.classList.remove("numeric-keypad-invalid");
+      label.textContent = fieldLabel(target);
+    }
     show();
   });
   dialog.addEventListener("close", close);
+  // The page pad closes when the field disappears or is disabled under it.
+  if (page) dialog.addEventListener("pointerdown", (event) => {
+    if (target && (!target.isConnected || target.disabled || !target.offsetParent) && !pad.contains(event.target)) close();
+  }, true);
   // Fields can be added or shown later; check each time the dialog is used.
   dialog.addEventListener("pointerdown", prepare, true);
   prepare();
   return { open, close, prepare };
+}
+
+// One pad per dialog plus one for number fields on the page.
+export function attachNumericKeypads(document, options) {
+  for (const dialog of document.querySelectorAll("dialog")) attachNumericKeypad(dialog, options);
+  attachNumericKeypad(document.body, options);
 }
