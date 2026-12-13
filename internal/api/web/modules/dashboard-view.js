@@ -1,7 +1,7 @@
 // Dashboard presentation. This feature reads server state through explicit
 // getters and projects it onto the existing dashboard DOM. It owns no machine
 // I/O, timers, commands, or live-update subscriptions.
-import { renderToolTimeline, toolTimelineModel } from "./tool-timeline.js";
+import { bindToolSelection, renderToolTimeline, toolTimelineModel } from "./tool-timeline.js";
 
 export function createDashboardView({
   documentRef = globalThis.document,
@@ -20,6 +20,7 @@ export function createDashboardView({
   const document = documentRef;
 
   function bindInteractions({ showTab = () => {} } = {}) {
+    bindToolSelection(document, () => renderDashboard());
     const preview = document.getElementById("dashboard-toolpath-fallback");
     if (!preview) return;
     const open = () => showTab("active-job");

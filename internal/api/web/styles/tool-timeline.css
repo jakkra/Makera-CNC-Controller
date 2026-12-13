@@ -17,3 +17,10 @@
 .tool-timeline-marker[hidden] { display: none; }
 .tool-timeline-op { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .tool-timeline-op:empty { display: none; }
+
+/* Linked tool selection between Program tools and the strip. */
+.tool-timeline-block, [data-program-tool-list] .program-tool-row[data-tool] { cursor: pointer; transition: opacity .15s; }
+[data-program-tool-list] .program-tool-row[data-tool] { border-left: 4px solid var(--tool-color, var(--border)); }
+.tool-timeline-block.is-dimmed, [data-program-tool-list] .program-tool-row.is-dimmed { opacity: .28; }
+.tool-timeline-block.is-selected { box-shadow: inset 0 0 0 2px #fff; }
+[data-program-tool-list] .program-tool-row.is-selected { border-color: var(--tool-color, var(--accent)); box-shadow: 0 0 0 1px var(--tool-color, var(--accent)); }

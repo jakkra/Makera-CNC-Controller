@@ -35,3 +35,13 @@ test("rough durations read naturally", () => {
   assert.equal(roughDuration(20000), "under a minute");
   assert.equal(roughDuration(95 * 60000), "1 h 35 min");
 });
+
+test("picking a tool summarises its toolpaths and when it is used next", () => {
+  const job = { planned_ms: 10 * 60000, operation: 0, remaining_ms: 90 * 60000, next_tool: { tool: 4 }, tool_change_ms: 60 * 60000 };
+  const t4 = toolTimelineModel(preview, job, "Run", 4);
+  assert.equal(t4.selected, 4);
+  assert.equal(t4.operation, "T4 · 1 toolpath · ~30 min · next use in ~1 h");
+  assert.equal(toolTimelineModel(preview, job, "Run", 1).operation, "T1 · 2 toolpaths · ~1 h 10 min · in use now");
+  assert.equal(toolTimelineModel(preview, job, "Run", 7).selected, null);
+  assert.deepEqual(t4.colors, { 1: "#57a6d6", 4: "#44c27b" });
+});

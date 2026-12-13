@@ -130,6 +130,7 @@ function renderProgramToolLists(preview = {}, machine = state.machine) {
       const row = document.createElement("div");
       row.className = "program-tool-row";
       row.classList.toggle("is-current", tool.active);
+      if (row.dataset) row.dataset.tool = String(tool.number);
       const label = document.createElement("strong");
       label.textContent = tool.label;
       const detail = document.createElement("small");

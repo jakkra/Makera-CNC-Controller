@@ -3,6 +3,15 @@
 
 const TOOL_COLORS = ["#57a6d6", "#44c27b", "#e0a84a", "#c77dd8", "#e06c6c", "#6cd6c8"];
 
+// The tool picked in Program tools or in the strip, shared by both.
+let selectedTool = null;
+export function selectedTimelineTool() { return selectedTool; }
+export function selectTimelineTool(tool) {
+  const number = Number(tool);
+  selectedTool = Number.isInteger(number) && number > 0 && selectedTool !== number ? number : null;
+  return selectedTool;
+}
+
 export function roughDuration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return "";
   const minutes = Math.round(ms / 60000);
@@ -22,13 +31,14 @@ function toolLabel(preview, number) {
 }
 
 // job is machine.active_job for the program on screen, or null when no job runs.
-export function toolTimelineModel(preview = {}, job = null, machineState = "") {
+export function toolTimelineModel(preview = {}, job = null, machineState = "", selected = selectedTool) {
   if (!job) return null;
   const ops = Array.isArray(preview.operations) ? preview.operations : [];
   const total = Number(preview.estimated_duration_ms) || 0;
   const planned = Number(job.planned_ms);
   const tools = [...new Set(ops.map((op) => op.tool))].sort((a, b) => a - b);
   const color = (tool) => TOOL_COLORS[Math.max(0, tools.indexOf(tool)) % TOOL_COLORS.length];
+  const colors = Object.fromEntries(tools.map((tool) => [tool, color(tool)]));
   const blocks = total > 0 ? ops.map((op, index) => ({
     tool: op.tool,
     left: (100 * op.start_ms) / total,
@@ -63,7 +73,20 @@ export function toolTimelineModel(preview = {}, job = null, machineState = "") {
     const left = Number(job.operation_remaining_ms);
     operation = [`Toolpath ${index + 1} of ${ops.length}`, current.name, Number.isFinite(left) ? `~${roughDuration(left)} left` : ""].filter(Boolean).join(" · ");
   }
-  return { heading, eta, target, operation, blocks, marker: total > 0 && Number.isFinite(planned) ? Math.min(100, (100 * planned) / total) : null };
+  if (selected && ops.some((op) => op.tool === selected)) {
+    // Remaining estimate per planned millisecond: feed override and model error.
+    const rest = total - planned;
+    const ratio = Number.isFinite(planned) && rest > 0 && Number.isFinite(Number(job.remaining_ms)) ? Number(job.remaining_ms) / rest : 1;
+    const mine = ops.filter((op) => op.tool === selected);
+    const parts = [`T${selected}`, `${mine.length} toolpath${mine.length === 1 ? "" : "s"}`, "~" + roughDuration(mine.reduce((sum, op) => sum + op.duration_ms, 0))];
+    if (current?.tool === selected) parts.push("in use now");
+    else {
+      const upcoming = mine.find((op) => op.start_ms > planned);
+      parts.push(upcoming ? "next use in ~" + roughDuration((upcoming.start_ms - planned) * ratio) : "done");
+    }
+    operation = parts.join(" · ");
+  } else selected = null;
+  return { heading, eta, target, operation, blocks, colors, selected, marker: total > 0 && Number.isFinite(planned) ? Math.min(100, (100 * planned) / total) : null };
 }
 
 export function renderToolTimeline(documentRef, model) {
@@ -88,6 +111,7 @@ export function renderToolTimeline(documentRef, model) {
     bar.replaceChildren(...model.blocks.map((block) => {
       const node = documentRef.createElement("span");
       node.className = "tool-timeline-block" + (block.change ? " is-change" : "");
+      node.dataset.tool = String(block.tool);
       node.style.left = block.left + "%";
       node.style.width = block.width + "%";
       node.style.setProperty("--tool-color", block.color);
@@ -111,4 +135,33 @@ export function renderToolTimeline(documentRef, model) {
     marker.hidden = model.marker === null;
     if (model.marker !== null) marker.style.left = model.marker + "%";
   }
+  applyToolSelection(documentRef, model);
+}
+
+// Colours the Program tools rows like the strip and marks the picked tool in
+// both; the rest are dimmed.
+export function applyToolSelection(documentRef, model) {
+  const selected = model?.selected ?? null;
+  const nodes = documentRef?.querySelectorAll?.(".tool-timeline-block[data-tool], [data-program-tool-list] .program-tool-row[data-tool]") || [];
+  for (const node of nodes) {
+    const tool = Number(node.dataset.tool);
+    if (node.classList.contains("program-tool-row")) {
+      const color = model?.colors?.[tool];
+      if (color) node.style.setProperty("--tool-color", color);
+      else node.style.removeProperty("--tool-color");
+    }
+    node.classList.toggle("is-selected", selected !== null && tool === selected);
+    node.classList.toggle("is-dimmed", selected !== null && tool !== selected);
+  }
+}
+
+// A tap on a tool row or a strip block picks that tool; the same tap again
+// clears it. rerender redraws the Overview with the new pick.
+export function bindToolSelection(documentRef, rerender = () => {}) {
+  documentRef?.addEventListener?.("click", (event) => {
+    const node = event.target?.closest?.(".tool-timeline-block[data-tool], [data-program-tool-list] .program-tool-row[data-tool]");
+    if (!node) return;
+    selectTimelineTool(node.dataset.tool);
+    rerender();
+  });
 }
