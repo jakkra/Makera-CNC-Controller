@@ -1,16 +1,21 @@
 /* Overview feed and spindle override: value, ±10 and one-tap presets. */
-.overrides { display: grid; gap: 6px; margin-top: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.overrides { display: grid; gap: 0; margin-top: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
 .overrides[hidden] { display: none; }
-.override-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; align-items: center; }
-.override-readout { display: grid; gap: 0; }
-.override-readout span { color: var(--muted); font-size: 9px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
-.override-readout output { color: var(--text); font: 700 18px/1.15 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
-.override-row.is-changed .override-readout output { color: var(--warn, #e0a84a); }
-.override-row.is-busy .override-readout output { opacity: .6; }
-.override-buttons { display: grid; grid-template-columns: 1fr 1.1fr 1.1fr 1.1fr 1.1fr 1fr; gap: 4px; }
-.override-buttons button { min-width: 0; min-height: 44px; padding: 0 2px; justify-content: center; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.override-buttons [data-override-delta] { color: var(--muted); background: #151a1f; }
+.override-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: stretch; }
+.override-kinds { display: grid; grid-template-rows: 1fr 1fr; gap: 3px; }
+.override-kinds button { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; min-height: 0; padding: 0 7px; border-color: transparent; background: transparent; color: var(--muted); }
+.override-kinds button span { font-size: 9px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
+.override-kinds button output { font: 700 13px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; color: inherit; }
+.override-kinds button[aria-pressed="true"] { border-color: #344852; background: #1c2930; color: var(--text); }
+.override-kinds button[aria-pressed="true"] output { font-size: 15px; }
+.override-kinds button.is-changed output { color: var(--warn, #e0a84a); }
+.override-kinds button.is-busy output { opacity: .6; }
+.override-buttons { display: grid; grid-template-columns: 1.15fr 1fr 1fr 1fr 1fr 1.15fr; gap: 4px; }
+.override-buttons button { min-width: 0; min-height: 48px; padding: 0 2px; justify-content: center; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.override-buttons [data-override-delta] { color: var(--text); background: #1d2a31; border-color: #4a6572; font-size: 15px; }
+.override-buttons [data-override-delta]:disabled { color: var(--muted); border-color: var(--border); background: transparent; }
 .override-buttons [data-override-set].is-on { color: #0b1a24; background: var(--accent); border-color: var(--accent); }
+.overrides[hidden] { display: none; }
 /* The panel above replaces the small ±10 buttons inside the Feed metric. */
 .dashboard-machine .machine-feed-override,
 body[data-active-tab="dashboard"] .dashboard-machine .machine-feed-override { display: none; }

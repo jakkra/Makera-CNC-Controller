@@ -266,25 +266,17 @@
         <div class="machine-readout-host" data-machine-readout-host></div>
         <section id="dashboard-overrides" class="overrides" aria-label="Feed and spindle override">
           <div class="override-row" data-override="feed">
-            <div class="override-readout"><span>Feed</span><output data-override-value>—</output></div>
-            <div class="override-buttons" role="group" aria-label="Feed override">
-              <button type="button" data-override-delta="-10" aria-label="Feed override down 10 percent">−10</button>
-              <button type="button" data-override-set="50">50</button>
-              <button type="button" data-override-set="100">100</button>
-              <button type="button" data-override-set="150">150</button>
-              <button type="button" data-override-set="200">200</button>
-              <button type="button" data-override-delta="10" aria-label="Feed override up 10 percent">+10</button>
+            <div class="override-kinds" role="group" aria-label="Override to adjust">
+              <button type="button" data-override-kind="feed" aria-pressed="true"><span>Feed</span><output data-override-value="feed">—</output></button>
+              <button type="button" data-override-kind="spindle" aria-pressed="false"><span>Spindle</span><output data-override-value="spindle">—</output></button>
             </div>
-          </div>
-          <div class="override-row" data-override="spindle">
-            <div class="override-readout"><span>Spindle</span><output data-override-value>—</output></div>
-            <div class="override-buttons" role="group" aria-label="Spindle override">
-              <button type="button" data-override-delta="-10" aria-label="Spindle override down 10 percent">−10</button>
+            <div class="override-buttons" role="group" aria-label="Override percentage">
+              <button type="button" data-override-delta="-10" aria-label="Override down 10 percent">−10</button>
               <button type="button" data-override-set="50">50</button>
               <button type="button" data-override-set="100">100</button>
               <button type="button" data-override-set="150">150</button>
               <button type="button" data-override-set="200">200</button>
-              <button type="button" data-override-delta="10" aria-label="Spindle override up 10 percent">+10</button>
+              <button type="button" data-override-delta="10" aria-label="Override up 10 percent">+10</button>
             </div>
           </div>
         </section>

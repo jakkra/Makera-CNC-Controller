@@ -65,40 +65,58 @@ export function mountOverrides({ document, request, getMachine, readOnly = () =>
     }
   }
 
+  // Feed is what the operator adjusts nearly always; Spindle is picked on
+  // demand and falls back to Feed after a quiet half minute.
+  let kind = "feed";
+  let revert;
+  function choose(next) {
+    kind = KINDS[next] ? next : "feed";
+    clearTimeout(revert);
+    if (kind !== "feed") revert = setTimeout(() => { kind = "feed"; render(); }, 30000);
+    render();
+  }
+
   function render() {
     if (!root) return;
     root.hidden = readOnly();
     if (root.hidden) return;
     const machine = getMachine() || {};
-    for (const row of root.querySelectorAll("[data-override]")) {
-      const kind = row.dataset.override;
-      const model = overrideRowModel(kind, machine, pending, readOnly());
-      const value = row.querySelector("[data-override-value]");
+    const row = root.querySelector(".override-row");
+    if (!row) return;
+    row.dataset.override = kind;
+    for (const name of Object.keys(KINDS)) {
+      const model = overrideRowModel(name, machine, pending, readOnly());
+      const tab = root.querySelector(`[data-override-kind="${name}"]`);
+      const value = root.querySelector(`[data-override-value="${name}"]`);
       if (value && value.textContent !== model.value) value.textContent = model.value;
-      row.classList.toggle("is-changed", model.changed);
-      row.classList.toggle("is-busy", model.busy);
-      row.setAttribute("aria-busy", String(model.busy));
-      for (const button of row.querySelectorAll("button")) {
-        const delta = Number(button.dataset.overrideDelta);
-        const preset = Number(button.dataset.overrideSet);
-        if (delta < 0) button.disabled = model.minusDisabled;
-        else if (delta > 0) button.disabled = model.plusDisabled;
-        else {
-          button.disabled = model.presetDisabled;
-          const on = model.current === preset;
-          button.classList.toggle("is-on", on);
-          button.setAttribute("aria-pressed", String(on));
-        }
-        button.title = model.available ? "" : `${KINDS[kind].label} override works while the connected machine is idle, running, held or paused.`;
+      tab?.classList.toggle("is-changed", model.changed);
+      tab?.classList.toggle("is-busy", model.busy);
+      tab?.setAttribute("aria-pressed", String(name === kind));
+    }
+    const model = overrideRowModel(kind, machine, pending, readOnly());
+    row.setAttribute("aria-busy", String(!!pending));
+    for (const button of row.querySelectorAll(".override-buttons button")) {
+      const delta = Number(button.dataset.overrideDelta);
+      const preset = Number(button.dataset.overrideSet);
+      if (delta < 0) button.disabled = model.minusDisabled;
+      else if (delta > 0) button.disabled = model.plusDisabled;
+      else {
+        button.disabled = model.presetDisabled;
+        const on = model.current === preset;
+        button.classList.toggle("is-on", on);
+        button.setAttribute("aria-pressed", String(on));
       }
+      if (delta) button.setAttribute("aria-label", `${KINDS[kind].label} override ${delta < 0 ? "down" : "up"} 10 percent`);
+      button.title = model.available ? "" : `${KINDS[kind].label} override works while the connected machine is idle, running, held or paused.`;
     }
   }
 
   root?.addEventListener?.("click", (event) => {
     const button = event.target?.closest?.("button");
-    const row = button?.closest?.("[data-override]");
-    if (!button || !row || button.disabled) return;
-    const kind = row.dataset.override;
+    if (!button || button.disabled) return;
+    if (button.dataset.overrideKind) return choose(button.dataset.overrideKind);
+    if (!button.closest(".override-buttons")) return;
+    if (kind !== "feed") choose(kind);
     if (button.dataset.overrideSet) return set(kind, Number(button.dataset.overrideSet));
     const delta = Number(button.dataset.overrideDelta);
     const reported = Number(KINDS[kind]?.reported(getMachine()));
