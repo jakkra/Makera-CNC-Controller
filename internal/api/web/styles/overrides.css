@@ -20,4 +20,4 @@ body[data-active-tab="dashboard"] .dashboard-machine .machine-metric[data-machin
 /* The machine column grew (overrides, tool strip); let it scroll instead of
    clipping the last Program tools rows. */
 .dashboard-panel.dashboard-machine,
-body[data-active-tab="dashboard"] .dashboard-panel.dashboard-machine { grid-template-rows: none; grid-auto-rows: max-content; align-content: start; overflow-y: auto; overscroll-behavior: contain; }
+body[data-active-tab="dashboard"] .dashboard-panel.dashboard-machine { grid-template-rows: none; grid-auto-rows: max-content; align-content: start; align-self: stretch; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; }
