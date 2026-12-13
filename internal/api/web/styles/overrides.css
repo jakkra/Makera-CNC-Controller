@@ -17,3 +17,7 @@ body[data-active-tab="dashboard"] .dashboard-machine .machine-feed-override { di
 .dashboard-machine .machine-metric-grid,
 body[data-active-tab="dashboard"] .dashboard-machine .machine-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 body[data-active-tab="dashboard"] .dashboard-machine .machine-metric[data-machine-metric="feed"] { grid-column: auto; grid-template-columns: minmax(0, 1fr); }
+/* The machine column grew (overrides, tool strip); let it scroll instead of
+   clipping the last Program tools rows. */
+.dashboard-panel.dashboard-machine,
+body[data-active-tab="dashboard"] .dashboard-panel.dashboard-machine { grid-template-rows: none; grid-auto-rows: max-content; align-content: start; overflow-y: auto; overscroll-behavior: contain; }
