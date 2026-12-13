@@ -15,6 +15,8 @@
 <link rel="stylesheet" href="styles/actioncam.css">
 <link rel="stylesheet" href="styles/flatten-a.css">
 <link rel="stylesheet" href="styles/surface-edges.css">
+<link rel="stylesheet" href="styles/files-nav.css">
+<link rel="stylesheet" href="styles/latest-upload.css">
 </head>
 <body>
 <template id="machine-readout-template">
@@ -261,6 +263,12 @@
         <div class="dashboard-heading dashboard-machine-heading"><div><span class="dashboard-eyebrow">Machine</span><h2>Position</h2></div><span id="dashboard-state" class="badge state-Unknown">Unknown</span></div>
         <div class="machine-readout-host" data-machine-readout-host></div>
         <section id="dashboard-program-tools" class="program-tool-list" data-program-tool-list aria-label="Tools used by current job" hidden></section>
+        <section id="latest-upload" class="latest-upload" aria-label="Latest upload" hidden>
+          <span class="latest-upload-kicker">Latest upload <span id="latest-upload-age"></span></span>
+          <strong id="latest-upload-name"></strong>
+          <span id="latest-upload-meta" class="latest-upload-meta"></span>
+          <button type="button" id="latest-upload-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>Review and start</button>
+        </section>
       </section>
       <section class="dashboard-panel dashboard-job" data-dashboard-panel="job">
         <div class="dashboard-heading dashboard-job-heading"><div><span class="dashboard-eyebrow">Current job</span><h2 id="dashboard-job-title">No active job</h2></div><button type="button" id="dashboard-actioncam-open" class="actioncam-open" aria-label="GoPro action camera" title="GoPro action camera" hidden><span class="actioncam-dot" aria-hidden="true"></span><span id="dashboard-actioncam-label">GoPro</span></button></div>
@@ -1563,8 +1571,8 @@
     <div class="upload-offer-head">
       <span class="upload-offer-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
       <div>
-        <span class="upload-offer-kicker">Upload complete</span>
-        <span class="upload-offer-heading">Ready to start this job?</span>
+        <span id="upload-offer-kicker" class="upload-offer-kicker">Upload complete</span>
+        <span id="upload-offer-heading" class="upload-offer-heading">Ready to start this job?</span>
       </div>
     </div>
     <div class="upload-offer-file">

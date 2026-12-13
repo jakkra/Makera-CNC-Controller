@@ -191,16 +191,30 @@ export function mountFilesNavigation({ documentRef, getCurrentDir, setCurrentDir
     documentRef.getElementById("folder-up").disabled = !currentDir;
     const crumbs = documentRef.getElementById("breadcrumbs");
     crumbs.innerHTML = "";
-    const root = documentRef.createElement("button");
-    root.type = "button";
-    root.textContent = "gcodes";
-    root.onclick = () => openDir("");
-    crumbs.appendChild(root);
     const parts = currentDir.split("/").filter(Boolean);
+    const root = documentRef.createElement(parts.length ? "button" : "span");
+    root.textContent = "gcodes";
+    if (parts.length) {
+      root.type = "button";
+      root.onclick = () => openDir("");
+    } else {
+      root.className = "crumb-current";
+      root.setAttribute("aria-current", "page");
+    }
+    crumbs.appendChild(root);
     for (let i = 0; i < parts.length; i++) {
       const sep = documentRef.createElement("span");
       sep.className = "crumb-sep";
       sep.textContent = "/";
+      // The folder being shown is a label, not another folder to open.
+      if (i === parts.length - 1) {
+        const here = documentRef.createElement("span");
+        here.className = "crumb-current";
+        here.setAttribute("aria-current", "page");
+        here.textContent = parts[i];
+        crumbs.append(sep, here);
+        continue;
+      }
       const btn = documentRef.createElement("button");
       btn.type = "button";
       btn.textContent = parts[i];

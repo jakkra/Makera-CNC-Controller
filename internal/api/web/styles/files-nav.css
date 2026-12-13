@@ -1,0 +1,5 @@
+/* Breadcrumbs: parent folders are links, the folder on screen is a label. */
+#breadcrumbs button,
+#breadcrumbs button:last-of-type { color: var(--muted); background: transparent; border-color: transparent; }
+#breadcrumbs button:hover { color: var(--text); text-decoration: underline; }
+#breadcrumbs .crumb-current { display: inline-block; max-width: 260px; padding-inline: 8px; overflow: hidden; color: var(--text); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }

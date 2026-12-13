@@ -548,6 +548,11 @@ func (s *Service) setMachineReportedActiveGcode(remotePath, expectedMD5 string) 
 				entry.CacheCheckedAt = time.Now()
 				entry.Error = ""
 			}
+			// The machine is running this revision, wherever it was started from,
+			// so it is no longer waiting in Up next.
+			if entry.Upcoming.ID != 0 && (expectedMD5 == "" || strings.EqualFold(entry.MD5, expectedMD5)) {
+				entry.Upcoming = store.UpcomingProgram{}
+			}
 			b.PutEntry(entry)
 		}
 		b.SetActiveGcodePath(remote)

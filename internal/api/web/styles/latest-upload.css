@@ -1,0 +1,13 @@
+/* Overview shortcut to the newest program waiting in Up next. */
+.latest-upload { display: grid; gap: 3px; margin-top: 12px; padding: 12px 14px 14px; border: 1px solid rgba(68,194,123,.4); border-radius: 10px; background: rgba(68,194,123,.07); }
+.latest-upload[hidden], body.dashboard-embed .latest-upload { display: none; }
+.latest-upload-kicker { color: var(--ok); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.latest-upload-kicker span { color: var(--muted); font-weight: 600; letter-spacing: 0; text-transform: none; }
+#latest-upload-name { display: -webkit-box; min-width: 0; overflow: hidden; font: 600 15px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.latest-upload-meta { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+#latest-upload-open { display: flex; justify-content: center; margin-top: 8px; align-items: center; gap: 8px; min-height: 52px; padding-inline: 16px; border-color: var(--ok); border-radius: 10px; background: var(--ok); color: #0c1a12; font-size: 15px; font-weight: 650; }
+#latest-upload-open svg { width: 16px; height: 16px; fill: currentColor; }
+#latest-upload-open:disabled { opacity: .55; }
+#upload-offer.is-manual .upload-offer-timer { display: none; }
+#upload-offer.is-manual .upload-offer-icon { background: rgba(120,170,255,.12); border-color: rgba(120,170,255,.45); }
+#upload-offer.is-manual .upload-offer-icon svg { stroke: #8fb6ff; }

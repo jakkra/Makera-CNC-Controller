@@ -7759,6 +7759,11 @@ test("file navigation clears the filter, renders once, and preserves folder chro
   assert.equal(renders, 1);
   navigation.renderFolderChrome();
   assert.equal(nodes.get("current-folder").textContent, "/nested/deep");
+  const crumbs = nodes.get("breadcrumbs").children;
+  assert.deepEqual(crumbs.map((node) => node.textContent), ["gcodes", "/", "nested", "/", "deep"]);
+  assert.equal(crumbs.at(-1).className, "crumb-current");
+  assert.equal(crumbs.at(-1).onclick, null);
+  assert.equal(typeof crumbs[2].onclick, "function");
   navigation.renderFolderTree();
   assert.equal(nodes.get("folder-tree").children[0].textContent, "gcodes");
   assert.equal(nodes.get("folder-tree").children[1].className, "folder-tree-item");

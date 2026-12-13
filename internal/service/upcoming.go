@@ -26,6 +26,9 @@ func upcomingProgram(j store.Job, order int) store.UpcomingProgram {
 	return store.UpcomingProgram{}
 }
 
+// upcomingLimit is how many recent uploads Up next lists.
+const upcomingLimit = 3
+
 type UpcomingItem struct {
 	store.UpcomingProgram
 	Sync  store.SyncState `json:"sync"`
@@ -49,6 +52,12 @@ func (s *Service) Upcoming() UpcomingState {
 		case store.PendingUpload, store.Uploading, store.Synced, store.Error:
 			result.Items = append(result.Items, UpcomingItem{UpcomingProgram: u, Sync: entry.Sync, Ready: entry.Sync == store.Synced && entry.CacheState == store.CacheReady && !u.ReadyAt.IsZero()})
 		}
+	}
+	// Programs started outside Sensei never consume their Up next slot, so
+	// only the newest few uploads are listed or offered.
+	if len(result.Items) > upcomingLimit {
+		sort.Slice(result.Items, func(i, j int) bool { return result.Items[i].ID > result.Items[j].ID })
+		result.Items = result.Items[:upcomingLimit]
 	}
 	sort.Slice(result.Items, func(i, j int) bool {
 		a, b := result.Items[i], result.Items[j]

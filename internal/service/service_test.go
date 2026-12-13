@@ -3544,3 +3544,42 @@ func TestUpcomingOfferExpiresAcrossTabsButListSurvivesRestart(t *testing.T) {
 		t.Fatalf("returned to idle: %+v", state)
 	}
 }
+
+func TestUpcomingListsOnlyNewestUploads(t *testing.T) {
+	svc, _, _ := newServiceWithStatePath(t)
+	var ids []int64
+	for i := 0; i < 5; i++ {
+		entry, err := svc.Upload(fmt.Sprintf("file%d.nc", i), strings.NewReader("M30"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, entry.Upcoming.ID)
+	}
+	state := svc.Upcoming()
+	if len(state.Items) != upcomingLimit {
+		t.Fatalf("items = %+v", state.Items)
+	}
+	for i, item := range state.Items {
+		if want := ids[2+i]; item.ID != want {
+			t.Fatalf("item %d id = %d, want %d", i, item.ID, want)
+		}
+	}
+}
+
+func TestMachineReportedRunLeavesUpNext(t *testing.T) {
+	svc, st, _ := newServiceWithStatePath(t)
+	entry, err := svc.Upload("file.nc", strings.NewReader("M30"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Sync = store.Synced
+	if err := st.PutEntry(entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.setMachineReportedActiveGcode(entry.Path, entry.MD5); err != nil {
+		t.Fatal(err)
+	}
+	if state := svc.Upcoming(); len(state.Items) != 0 {
+		t.Fatalf("still listed: %+v", state.Items)
+	}
+}

@@ -7,6 +7,7 @@ function controller(request) {
     return {
       children: [], setAttribute() {},
       append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = items; },
       remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); },
       insertBefore(item, next) {
         item.remove();
@@ -63,4 +64,41 @@ test("expiry preserves the ordered list and packet progress uses the bottom stat
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(tab.ids.get("upload-offer").hidden, true);
   assert.equal(tab.ids.get("up-next-items").children[0], row);
+});
+
+test("overview shortcut opens the newest upload without a countdown and starts it", async () => {
+  const calls = [];
+  const tab = controller(async (url, opts) => {
+    if (!opts) return { json: async () => ({ estimated_ms: 36 * 60000 }) };
+    calls.push([url, JSON.parse(opts.body)]);
+    return { json: async () => ({ message: "Machine running", verified: true }) };
+  });
+  const old = { id: 3, path: "Fusion/old.nc", md5: "a", ready: true, ready_at: new Date(Date.now() - 3 * 3600e3).toISOString() };
+  const fresh = { id: 9, path: "Fusion/Clock/OP10.nc", md5: "b", ready: true, ready_at: new Date(Date.now() - 12 * 60000).toISOString() };
+  tab.ui.apply({ items: [old, fresh] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(tab.ids.get("latest-upload").hidden, false);
+  assert.equal(tab.ids.get("latest-upload-name").textContent, "OP10.nc");
+  assert.equal(tab.ids.get("latest-upload-meta").textContent, "Fusion/Clock · about 36 min");
+  assert.equal(tab.ids.get("latest-upload-age").textContent, "· 12 min ago");
+  assert.equal(tab.ids.get("upload-offer").hidden, true);
+  tab.ids.get("latest-upload-open").onclick();
+  assert.equal(tab.ids.get("upload-offer").hidden, false);
+  assert.equal(tab.ids.get("upload-offer-title").textContent, "Fusion/Clock/OP10.nc");
+  assert.equal(tab.ids.get("upload-offer-heading").textContent, "Start this job?");
+  await tab.ids.get("upload-offer-start").onclick();
+  assert.deepEqual(calls, [["/api/up-next/start", { id: 9, path: fresh.path, md5: "b", from_offer: false }]]);
+  assert.equal(tab.ids.get("upload-offer").hidden, true);
+});
+
+test("tapping the backdrop closes the opened prompt", () => {
+  const tab = controller(async () => ({ json: async () => ({}) }));
+  tab.ui.apply({ items: [{ id: 1, path: "a.nc", md5: "x", ready: true }] });
+  tab.ids.get("latest-upload-open").onclick();
+  const popup = tab.ids.get("upload-offer");
+  assert.equal(popup.hidden, false);
+  popup.onclick({ target: {} });
+  assert.equal(popup.hidden, false);
+  popup.onclick({ target: popup });
+  assert.equal(popup.hidden, true);
 });
