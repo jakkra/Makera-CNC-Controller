@@ -16,3 +16,7 @@ body[data-active-tab="dashboard"] .dashboard-job.has-latest-upload .dashboard-pr
 #upload-offer.is-manual .upload-offer-timer { display: none; }
 #upload-offer.is-manual .upload-offer-icon { background: rgba(120,170,255,.12); border-color: rgba(120,170,255,.45); }
 #upload-offer.is-manual .upload-offer-icon svg { stroke: #8fb6ff; }
+@media (max-width: 640px) {
+  .latest-upload { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  #latest-upload-open { justify-content: center; }
+}
