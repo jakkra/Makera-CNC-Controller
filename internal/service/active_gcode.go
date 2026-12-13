@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/uwin/cnc-proxy/internal/client"
 	"github.com/uwin/cnc-proxy/internal/filepolicy"
@@ -58,19 +59,20 @@ type ActiveGcode struct {
 // and is exposed through bounded windows; OverviewSegments is a small complete
 // path used by the recording dashboard.
 type GcodePreview struct {
-	LineCount           int            `json:"line_count"`
-	MoveCount           int            `json:"move_count"`
-	PlottedSegments     int            `json:"plotted_segments"`
-	Truncated           bool           `json:"truncated"`
-	TotalDistance       float64        `json:"total_distance"`
-	EstimatedDurationMs int64          `json:"estimated_duration_ms,omitempty"`
-	Has4Axis            bool           `json:"has_4axis"`
-	Bounds              *GcodeBounds   `json:"bounds,omitempty"`
-	Tools               []int          `json:"tools,omitempty"`
-	ToolMetadata        []GcodeTool    `json:"tool_metadata,omitempty"`
-	Events              []GcodeEvent   `json:"events,omitempty"`
-	Segments            []GcodeSegment `json:"segments,omitempty"`
-	OverviewSegments    []GcodeSegment `json:"overview_segments,omitempty"`
+	LineCount           int              `json:"line_count"`
+	MoveCount           int              `json:"move_count"`
+	PlottedSegments     int              `json:"plotted_segments"`
+	Truncated           bool             `json:"truncated"`
+	TotalDistance       float64          `json:"total_distance"`
+	EstimatedDurationMs int64            `json:"estimated_duration_ms,omitempty"`
+	Has4Axis            bool             `json:"has_4axis"`
+	Bounds              *GcodeBounds     `json:"bounds,omitempty"`
+	Tools               []int            `json:"tools,omitempty"`
+	ToolMetadata        []GcodeTool      `json:"tool_metadata,omitempty"`
+	Events              []GcodeEvent     `json:"events,omitempty"`
+	Operations          []GcodeOperation `json:"operations,omitempty"`
+	Segments            []GcodeSegment   `json:"segments,omitempty"`
+	OverviewSegments    []GcodeSegment   `json:"overview_segments,omitempty"`
 	timing              []gcodeTimingPoint
 }
 
@@ -87,6 +89,17 @@ type GcodeTool struct {
 	StickoutMM      float64 `json:"stickout_mm,omitempty"`
 	BodyLengthMM    float64 `json:"body_length_mm,omitempty"`
 	Line            int     `json:"line"`
+}
+
+// GcodeOperation is one toolpath. Fusion posts write T<n> M6 at the start of
+// every toolpath, also when the tool stays the same, so each M6 starts one.
+// StartMs and DurationMs are planned times at 100% feed.
+type GcodeOperation struct {
+	Line       int    `json:"line"`
+	Tool       int    `json:"tool"`
+	Name       string `json:"name,omitempty"`
+	StartMs    int64  `json:"start_ms"`
+	DurationMs int64  `json:"duration_ms"`
 }
 
 // GcodeEvent is a non-motion program milestone for the active-job timeline.
@@ -1327,6 +1340,8 @@ type previewParser struct {
 	cycleRetractToInitial bool
 	cycleInitialZ         float64
 	cycleSticky           cycleSticky
+	// namingOperation is the toolpath whose name comment may follow its M6.
+	namingOperation int
 }
 
 type gword struct {
@@ -1407,6 +1422,7 @@ func parseGcodePreviewWithFeed(r io.Reader, feedProfile store.MachineFeedProfile
 
 func (p *previewParser) parseLine(line string, lineNo int) {
 	p.parseToolComment(line, lineNo)
+	p.parseOperationName(line, lineNo)
 	words := parseGcodeWords(stripGcodeComments(line))
 	if len(words) == 0 {
 		return
@@ -1534,6 +1550,8 @@ func (p *previewParser) recordEvents(lineNo int, mCodes []int, dwell bool, value
 	for _, code := range mCodes {
 		switch code {
 		case 6:
+			p.preview.Operations = append(p.preview.Operations, GcodeOperation{Line: lineNo, Tool: p.currentTool})
+			p.namingOperation = len(p.preview.Operations)
 			// Fusion can repeat T<n> M6 at the start of a new setup even
 			// when the same physical bit remains installed. Surface only
 			// genuine changes in the timeline and tool-setup list.
@@ -1565,6 +1583,29 @@ func (p *previewParser) recordEvents(lineNo int, mCodes []int, dwell bool, value
 
 func (p *previewParser) addEvent(event GcodeEvent) {
 	p.preview.Events = append(p.preview.Events, event)
+}
+
+// parseOperationName takes a comment within three lines after an M6 as the
+// toolpath's name. Comments without letters (a bare "(5)") are not names.
+func (p *previewParser) parseOperationName(line string, lineNo int) {
+	if p.namingOperation == 0 {
+		return
+	}
+	op := &p.preview.Operations[p.namingOperation-1]
+	if lineNo-op.Line > 3 {
+		p.namingOperation = 0
+		return
+	}
+	text := strings.TrimSpace(line)
+	if lineNo == op.Line || !strings.HasPrefix(text, "(") || !strings.HasSuffix(text, ")") {
+		return
+	}
+	name := strings.TrimSpace(text[1 : len(text)-1])
+	if strings.IndexFunc(name, unicode.IsLetter) < 0 || len(name) > 120 {
+		return
+	}
+	op.Name = name
+	p.namingOperation = 0
 }
 
 func (p *previewParser) parseToolComment(line string, lineNo int) {
@@ -2013,6 +2054,25 @@ func estimateGcodePreview(preview *GcodePreview, profile store.MachineFeedProfil
 		preview.timing = append(preview.timing, gcodeTimingPoint{Line: seg.Line, ElapsedMs: elapsed})
 	}
 	preview.EstimatedDurationMs = elapsed
+	for i := range preview.Operations {
+		preview.Operations[i].StartMs = preview.plannedElapsedMs(int64(preview.Operations[i].Line - 1))
+	}
+	for i := range preview.Operations {
+		end := elapsed
+		if i+1 < len(preview.Operations) {
+			end = preview.Operations[i+1].StartMs
+		}
+		preview.Operations[i].DurationMs = max(int64(0), end-preview.Operations[i].StartMs)
+	}
+}
+
+// plannedElapsedMs is the planned time at 100% feed once line has completed.
+func (preview GcodePreview) plannedElapsedMs(line int64) int64 {
+	idx := sort.Search(len(preview.timing), func(i int) bool { return preview.timing[i].Line > int(line) })
+	if idx == 0 {
+		return 0
+	}
+	return preview.timing[idx-1].ElapsedMs
 }
 
 func positiveOr(value, fallback float64) float64 {

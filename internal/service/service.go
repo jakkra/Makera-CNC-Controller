@@ -420,6 +420,12 @@ type MachineJobProgress struct {
 	RemainingMs  *int64      `json:"remaining_ms,omitempty"`
 	NextTool     *GcodeEvent `json:"next_tool,omitempty"`
 	ToolChangeMs *int64      `json:"tool_change_ms,omitempty"`
+	// PlannedMs is the planned time at 100% feed the program has reached, on
+	// the same scale as the preview's operation StartMs.
+	PlannedMs *int64 `json:"planned_ms,omitempty"`
+	// Operation is the toolpath running now, counted from 0.
+	Operation            *int   `json:"operation,omitempty"`
+	OperationRemainingMs *int64 `json:"operation_remaining_ms,omitempty"`
 }
 
 // ProbeZRequest describes one serialized Z probe at the current XY or at a
@@ -876,6 +882,23 @@ func (s *Service) machineJobProgress(st machine.Status) *MachineJobProgress {
 	}
 	if entry.Sync != store.Synced && entry.Sync != store.RemoteOnly {
 		return progress
+	}
+	if active.Preview.EstimatedDurationMs > 0 {
+		planned := active.Preview.plannedElapsedMs(progress.PlayedLines)
+		progress.PlannedMs = &planned
+	}
+	ops := active.Preview.Operations
+	if idx := sort.Search(len(ops), func(i int) bool { return int64(ops[i].Line) > progress.PlayedLines+1 }) - 1; idx >= 0 {
+		progress.Operation = &idx
+		if current := progress.RemainingMs; current != nil && active.Preview.EstimatedDurationMs > 0 {
+			left := *current
+			if idx+1 < len(ops) {
+				if atNext := active.Preview.estimatedRemainingMs(int64(ops[idx+1].Line-1), override); atNext != nil {
+					left = max(int64(0), *current-*atNext)
+				}
+			}
+			progress.OperationRemainingMs = &left
+		}
 	}
 	events := active.Preview.Events
 	start := sort.Search(len(events), func(i int) bool { return int64(events[i].Line) > progress.PlayedLines })

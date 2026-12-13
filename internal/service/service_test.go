@@ -3583,3 +3583,41 @@ func TestMachineReportedRunLeavesUpNext(t *testing.T) {
 		t.Fatalf("still listed: %+v", state.Items)
 	}
 }
+
+func TestPreviewSplitsToolpathsAtEveryToolCall(t *testing.T) {
+	src := strings.Join([]string{
+		"G21 G90", "T1 M6", "(5)", "G1 X100 F1000", // toolpath 1: unnamed
+		"T1 M6", "(Adaptive roughing)", "G1 X0 F1000", // toolpath 2: same tool, named
+		"T2 M6", "G1 X50 F1000", // toolpath 3
+	}, "\n")
+	preview, _, err := parseGcodePreview(strings.NewReader(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := preview.Operations
+	if len(ops) != 3 || ops[0].Tool != 1 || ops[1].Tool != 1 || ops[2].Tool != 2 {
+		t.Fatalf("operations = %+v", ops)
+	}
+	if ops[0].Name != "" || ops[1].Name != "Adaptive roughing" {
+		t.Fatalf("names = %q %q", ops[0].Name, ops[1].Name)
+	}
+	if ops[0].StartMs != 0 || ops[1].StartMs != ops[0].DurationMs || ops[2].StartMs+ops[2].DurationMs != preview.EstimatedDurationMs {
+		t.Fatalf("times = %+v total %d", ops, preview.EstimatedDurationMs)
+	}
+	if ops[0].DurationMs <= ops[2].DurationMs {
+		t.Fatalf("100 mm should take longer than 50 mm: %+v", ops)
+	}
+	if got := countToolChanges(preview.Events); got != 2 {
+		t.Fatalf("tool changes = %d", got)
+	}
+}
+
+func countToolChanges(events []GcodeEvent) int {
+	n := 0
+	for _, e := range events {
+		if e.Kind == "tool_change" {
+			n++
+		}
+	}
+	return n
+}

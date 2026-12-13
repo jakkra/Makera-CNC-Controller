@@ -1,6 +1,7 @@
 // Dashboard presentation. This feature reads server state through explicit
 // getters and projects it onto the existing dashboard DOM. It owns no machine
 // I/O, timers, commands, or live-update subscriptions.
+import { renderToolTimeline, toolTimelineModel } from "./tool-timeline.js";
 
 export function createDashboardView({
   documentRef = globalThis.document,
@@ -59,6 +60,8 @@ export function createDashboardView({
     setText("dashboard-progress-label", live ? `${live.percent}% · line ${live.playedLines}${lineCount ? " / " + lineCount : ""}` : (external ? external.progressText : "Progress"));
     setText("dashboard-elapsed", live ? fmtDuration(live.elapsedMs) : (external ? external.observedText : "-"));
     setText("dashboard-remaining", live && Number.isFinite(live.remainingMs) ? fmtDuration(live.remainingMs) : "-");
+    const job = live && !machine.stale && machine.active_job?.path === active.path ? machine.active_job : null;
+    renderToolTimeline(document, toolTimelineModel(preview, job, machine.state));
     renderDashboardTelemetry(machine);
     renderDashboardGcodeStream(live);
     document.getElementById("dashboard-toolpath-fallback")?.classList.toggle("has-toolpath", dashboardPreview.segments.length > 0 && !!dashboardPreview.bounds);
