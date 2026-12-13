@@ -93,7 +93,7 @@ test("overview shortcut opens the newest upload without a countdown and starts i
 
 test("tapping the backdrop closes the opened prompt", () => {
   const tab = controller(async () => ({ json: async () => ({}) }));
-  tab.ui.apply({ items: [{ id: 1, path: "a.nc", md5: "x", ready: true }] });
+  tab.ui.apply({ items: [{ id: 1, path: "a.nc", md5: "x", ready: true, ready_at: new Date().toISOString() }] });
   tab.ids.get("latest-upload-open").onclick();
   const popup = tab.ids.get("upload-offer");
   assert.equal(popup.hidden, false);
@@ -101,4 +101,12 @@ test("tapping the backdrop closes the opened prompt", () => {
   assert.equal(popup.hidden, false);
   popup.onclick({ target: popup });
   assert.equal(popup.hidden, true);
+});
+
+test("the overview hides Up next once the newest upload is over an hour old", () => {
+  const tab = controller(async () => ({ json: async () => ({}) }));
+  tab.ui.apply({ items: [{ id: 1, path: "a.nc", md5: "x", ready: true, ready_at: new Date(Date.now() - 61 * 60000).toISOString() }] });
+  assert.equal(tab.ids.get("latest-upload").hidden, true);
+  tab.ui.apply({ items: [{ id: 2, path: "b.nc", md5: "y", ready: true, ready_at: new Date(Date.now() - 59 * 60000).toISOString() }] });
+  assert.equal(tab.ids.get("latest-upload").hidden, false);
 });

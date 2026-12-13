@@ -127,7 +127,9 @@ export function mountUpNext({ document, request, setStatusMessage, canStart, rea
   function renderLatest() {
     if (!latest) return;
     const item = current.items.reduce((best, entry) => (!best || entry.id > best.id ? entry : best), null);
-    latest.hidden = !item || readOnly() || !canStart();
+    // An upload from more than an hour ago is not what the operator is about to run.
+    const fresh = Date.now() - Date.parse(item?.ready_at || "") <= LATEST_UPLOAD_MAX_AGE_MS;
+    latest.hidden = !item || !fresh || readOnly() || !canStart();
     // Idle, the job panel's progress row is empty; Up next takes its place.
     latest.closest?.(".dashboard-job")?.classList.toggle("has-latest-upload", !latest.hidden);
     if (latest.hidden) return;
@@ -245,6 +247,9 @@ export function mountUpNext({ document, request, setStatusMessage, canStart, rea
   globalThis.setInterval?.(() => { if (latest && !latest.hidden) renderLatest(); }, 30000)?.unref?.();
   return { apply, render, showTransfer };
 }
+
+// The Overview shows Up next only for an upload made within the last hour.
+export const LATEST_UPLOAD_MAX_AGE_MS = 60 * 60 * 1000;
 
 export function uploadedAgo(when, prefix = "") {
   const at = Date.parse(when || "");
