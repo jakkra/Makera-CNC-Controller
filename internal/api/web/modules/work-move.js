@@ -262,7 +262,7 @@ export function createWorkMoveInteractions({
 
   function currentZStepDistance() {
     const value = Number(document.getElementById("z-step-distance")?.value);
-    return [10, 1, 0.1, 0.01].includes(value) ? value : 1;
+    return [20, 10, 1, 0.1, 0.01].includes(value) ? value : 1;
   }
 
   function zStepLabel(distance) {

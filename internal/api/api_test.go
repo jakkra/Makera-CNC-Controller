@@ -3812,12 +3812,12 @@ func TestJogWebSocketExplicitZStepFeed(t *testing.T) {
 	c := dialWS(t, srv.URL)
 	defer c.Close(websocket.StatusNormalClosure, "")
 	hello := readWSEvent(t, c, "hello")
-	if hello.Capabilities == nil || hello.Capabilities.MaxZStepMMMin != 900 {
+	if hello.Capabilities == nil || hello.Capabilities.MaxZStepMMMin != 2000 || hello.Capabilities.ZStepMMMin != 1500 {
 		t.Fatalf("Z step capabilities = %+v", hello.Capabilities)
 	}
 	writeWS(t, c, map[string]any{"type": "arm", "seq": 1})
 	readWSEvent(t, c, "ack")
-	writeWS(t, c, map[string]any{"type": "step", "seq": 2, "axis": "z", "distance": 1, "feed_mm_min": 901})
+	writeWS(t, c, map[string]any{"type": "step", "seq": 2, "axis": "z", "distance": 1, "feed_mm_min": 2001})
 	if event := readWSEvent(t, c, "error"); event.Seq != 2 || event.Code != jog.CodeBadInput {
 		t.Fatalf("out of range = %+v", event)
 	}
@@ -3931,7 +3931,7 @@ func TestJogWebSocketRecallWithFastLiftBoundedYRetreatAndOptionalZ(t *testing.T)
 		t.Fatalf("recall completion = %+v", event)
 	}
 	lines := m.Gcodes()
-	expected := []string{"$J Z1.0000 F0.4500", "$J Y3.0000 ", "$J X2.0000 ", "$J Y-4.0000 "}
+	expected := []string{"$J Z1.0000 F0.5000", "$J Y3.0000 ", "$J X2.0000 ", "$J Y-4.0000 "}
 	if len(lines) != len(expected) {
 		t.Fatalf("recall frames = %q", lines)
 	}
@@ -3949,7 +3949,7 @@ func TestJogWebSocketRecallWithFastLiftBoundedYRetreatAndOptionalZ(t *testing.T)
 		t.Fatalf("XYZ recall completion = %+v", event)
 	}
 	lines = m.Gcodes()[len(expected):]
-	expected = []string{"$J Z1.0000 F0.4500", "$J Y4.0000 ", "$J X2.0000 ", "$J Y-5.0000 ", "$J Z-2.0000 "}
+	expected = []string{"$J Z1.0000 F0.5000", "$J Y4.0000 ", "$J X2.0000 ", "$J Y-5.0000 ", "$J Z-2.0000 "}
 	if len(lines) != len(expected) {
 		t.Fatalf("XYZ recall frames = %q", lines)
 	}

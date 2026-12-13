@@ -26,10 +26,21 @@ test("Surface go-to destinations report missing data instead of guessing", () =>
   assert.match(surfaceGotoDestination("nope", { learned }).error, /Unknown destination/);
 });
 
+test("travel edges stop inside the soft limits, Y with a margin", () => {
+  const soft = { soft_endstop: { x_min: -207, x_max: -1, y_min: -206, y_max: -1 } };
+  assert.deepEqual(surfaceGotoDestination("x_min", { learned: soft }), { target: { x: -206.5 }, label: "X min edge" });
+  assert.deepEqual(surfaceGotoDestination("x_max", { learned: soft }), { target: { x: -1.5 }, label: "X max edge" });
+  assert.deepEqual(surfaceGotoDestination("y_min", { learned: soft }), { target: { y: -176 }, label: "Y min edge" });
+  assert.deepEqual(surfaceGotoDestination("y_max", { learned: soft, yMarginMM: 10 }), { target: { y: -11 }, label: "Y max edge" });
+  assert.deepEqual(surfaceGotoDestination("y_max", { learned: soft, yMarginMM: "junk" }).target, { y: -31 });
+  assert.match(surfaceGotoDestination("x_min", { learned: {} }).error, /travel limits are unavailable/);
+  assert.match(surfaceGotoDestination("y_min", { learned: { soft_endstop: { y_min: 0, y_max: 50 } } }).error, /too short/);
+});
+
 test("every go-to button in the Surface jog view has a destination", () => {
   const html = readFileSync(join(here, "index.html"), "utf8");
   const kinds = [...html.matchAll(/data-surface-goto="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(kinds, [...SURFACE_GOTO_KINDS]);
+  assert.deepEqual([...kinds].sort(), [...SURFACE_GOTO_KINDS].sort());
 });
 
 test("tap move carries an optional Z target and caller label", () => {

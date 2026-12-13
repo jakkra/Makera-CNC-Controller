@@ -2,54 +2,114 @@
   .dashboard-job .dashboard-heading:has(.actioncam-open:not([hidden])) { grid-template-columns: minmax(0, 1fr) auto; justify-content: stretch; align-items: center; }
   .actioncam-open .actioncam-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
   .actioncam-open.is-recording .actioncam-dot { background: var(--err); }
-  .actioncam-modal { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; }
-  .actioncam-body { display: grid; gap: 16px; padding: 16px; }
-  .actioncam-readout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0; }
-  .actioncam-readout > div { min-width: 0; }
-  .actioncam-readout-wide { grid-column: 1 / -1; }
-  .actioncam-readout dt { color: var(--muted); font-size: 12px; }
-  .actioncam-readout dd { margin: 0; min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .actioncam-actions { display: flex; gap: 8px; }
-  .actioncam-actions button { min-height: 44px; }
-  .actioncam-connect { min-width: 120px; }
-  .actioncam-section { display: grid; gap: 12px; margin: 0; padding: 16px 0 0; border: 0; border-top: 1px solid var(--border); min-width: 0; }
-  .actioncam-section legend { padding: 0 0 8px; font-weight: 650; }
-  .actioncam-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: end; }
-  .actioncam-row:has(> .actioncam-field + .actioncam-field) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .actioncam-row button { min-width: 88px; min-height: 36px; }
-  .actioncam-field { display: grid; gap: 4px; color: var(--muted); font-size: 12px; min-width: 0; }
-  .actioncam-field select { width: 100%; min-height: 36px; }
-  .actioncam-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
-  .actioncam-checks .camera-image-check { min-height: 40px; font-size: 13px; }
-  .actioncam-now { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--border); border-left: 4px solid var(--muted); border-radius: 8px; }
+
+  /* GoPro dialog: wide, fixed header with Close, two columns that scroll on
+     their own. A tap on the dimmed backdrop closes it. */
+  dialog.actioncam-modal { width: min(1180px, calc(100vw - 32px)); max-width: none; height: min(880px, calc(100dvh - 32px)); max-height: none; overflow: hidden; }
+  .actioncam-shell { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .actioncam-head { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 20px; border-bottom: 1px solid var(--border); background: #161c1e; }
+  .actioncam-head h2 { margin: 0; font-size: 18px; letter-spacing: .04em; color: var(--text); }
+  .actioncam-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--border); color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+  .actioncam-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .actioncam-pill.is-recording { color: #fff; border-color: transparent; background: var(--err); }
+  .actioncam-pill.is-recording::before { animation: actioncam-blink 1.2s steps(2, start) infinite; }
+  .actioncam-pill.is-ready { color: var(--ok); border-color: rgba(68,194,123,.45); }
+  .actioncam-pill.is-busy { color: #68d9ee; border-color: rgba(104,217,238,.5); }
+  .actioncam-pill.is-warn { color: var(--warn); border-color: rgba(217,154,58,.5); }
+  .actioncam-head-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
+  .actioncam-close { min-width: 120px; min-height: 48px; font-weight: 700; }
+  .actioncam-body { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+  .actioncam-col { min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 16px; padding: 18px 20px 22px; }
+  .actioncam-col-main { border-right: 1px solid var(--border); }
+  .actioncam-col-side { gap: 14px; }
+
+  .actioncam-now { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--border); border-left: 4px solid var(--muted); border-radius: 8px; background: rgba(255,255,255,.02); }
   .actioncam-now.is-recording { border-left-color: var(--err); }
   .actioncam-now.is-warn { border-left-color: var(--warn); }
-  .actioncam-headline { margin: 0; font-size: 16px; font-weight: 650; }
-  .actioncam-detail { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+  .actioncam-headline { margin: 0; font-size: 17px; font-weight: 700; }
+  .actioncam-detail { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
   .actioncam-detail:empty { display: none; }
-  .actioncam-section-title { margin: 0; font-size: inherit; font-weight: 650; }
-  .actioncam-explain, .actioncam-summary { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
-  .actioncam-explain:empty { display: none; }
-  .actioncam-summary { color: inherit; }
-  .actioncam-preview-img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border-radius: 6px; }
-  .actioncam-save-row { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
-  .actioncam-save-row button { min-width: 88px; min-height: 36px; }
-  .actioncam-dirty { color: var(--warn); font-size: 13px; }
   .actioncam-now .actioncam-actions { margin-top: 6px; }
   .actioncam-now .actioncam-actions[hidden] { display: none; }
+
+  .actioncam-record { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: #151b1d; }
+  .actioncam-section-title { margin: 0; font-size: 12px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .actioncam-segment { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid #3a4a54; border-radius: 8px; overflow: hidden; }
+  .actioncam-segment button { min-height: 48px; border: 0; border-right: 1px solid #3a4a54; border-radius: 0; background: #10191f; color: #c6d0d6; justify-content: center; }
+  .actioncam-segment button:last-child { border-right: 0; }
+  .actioncam-segment button[aria-pressed="true"] { color: #071116; background: #68d9ee; font-weight: 700; }
+  .actioncam-segment button:disabled { opacity: .55; }
+  .actioncam-field { display: grid; gap: 4px; color: var(--muted); font-size: 12px; min-width: 0; }
+  .actioncam-field select { width: 100%; min-height: 44px; }
+  .actioncam-field-inline { grid-template-columns: auto minmax(120px, 200px); align-items: center; gap: 12px; font-size: 13px; }
+  .actioncam-field-inline:has(select:disabled) { opacity: .55; }
+  .actioncam-record-buttons { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .actioncam-big { min-height: 64px; font-size: 18px; font-weight: 750; justify-content: center; border-radius: 10px; }
+  .actioncam-big[hidden] { display: none; }
+  .actioncam-stop { color: #fff; background: var(--err); border-color: var(--err); }
+  .actioncam-stop:disabled { opacity: .55; }
+  .actioncam-progress { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(104,217,238,.08); border: 1px solid rgba(104,217,238,.35); }
+  .actioncam-progress strong { display: block; color: #bfeef7; font-size: 14px; }
+  .actioncam-progress small { display: block; color: var(--muted); font-size: 12px; }
+  .actioncam-spinner { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 3px solid rgba(104,217,238,.25); border-top-color: #68d9ee; animation: actioncam-spin .9s linear infinite; }
+  @keyframes actioncam-spin { to { transform: rotate(360deg); } }
+  @keyframes actioncam-blink { to { visibility: hidden; } }
+
+  .actioncam-readout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
+  .actioncam-readout > div { min-width: 0; }
+  .actioncam-readout dt { color: var(--muted); font-size: 12px; }
+  .actioncam-readout dd { margin: 0; min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .actioncam-readout dd.is-low { color: var(--warn); font-weight: 700; }
+  .actioncam-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .actioncam-actions button { min-height: 44px; }
+  .actioncam-connect { min-width: 120px; }
+
+  .actioncam-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; position: sticky; top: -18px; z-index: 1; margin: -18px -20px 0; padding: 12px 20px 10px; background: #1a2022; border-bottom: 1px solid var(--border); }
+  .actioncam-tabs button { min-height: 48px; justify-content: center; gap: 6px; border-radius: 8px; }
+  .actioncam-tabs button[aria-selected="true"] { color: #071116; background: #68d9ee; border-color: #68d9ee; font-weight: 700; }
+  .actioncam-tab-badge { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 9px; background: rgba(255,255,255,.12); }
+  .actioncam-tab-badge:empty { display: none; }
+  .actioncam-panel { display: grid; gap: 12px; align-content: start; }
+  .actioncam-switch { display: flex; align-items: center; gap: 10px; min-height: 48px; font-weight: 650; }
+  .actioncam-switch input { width: 24px; height: 24px; margin: 0; }
+  .actioncam-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end; }
+  .actioncam-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+  .actioncam-checks .camera-image-check { min-height: 44px; font-size: 13px; }
+  .actioncam-explain, .actioncam-summary { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+  .actioncam-explain:empty { display: none; }
+  .actioncam-summary { color: inherit; }
+  .actioncam-preview-img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border-radius: 8px; }
+  .actioncam-save-row { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+  .actioncam-save-row button { min-width: 120px; min-height: 48px; }
+  .actioncam-dirty { color: var(--warn); font-size: 13px; }
   .actioncam-when:empty { display: none; }
-  .actioncam-player { display: block; width: 100%; max-height: 50vh; background: #000; border-radius: 6px; }
+  .actioncam-player { display: block; width: 100%; max-height: 40vh; background: #000; border-radius: 8px; }
   .actioncam-player[hidden] { display: none; }
-  .actioncam-files { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; max-height: 55vh; overflow-y: auto; }
+  .actioncam-files { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
   .actioncam-file-pick { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; min-width: 0; cursor: pointer; }
-  .actioncam-file-pick input { width: 22px; height: 22px; margin: 0; }
+  .actioncam-file-pick input { width: 24px; height: 24px; margin: 0; }
   .actioncam-file { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
   .actioncam-file-pick > div { display: grid; min-width: 0; }
   .actioncam-file strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .actioncam-file span { color: var(--muted); font-size: 12px; }
-  .actioncam-file button { min-width: 72px; min-height: 36px; }
+  .actioncam-file button { min-width: 80px; min-height: 44px; }
   .actioncam-file-download { color: var(--muted); font-size: 13px; padding: 8px 4px; }
   .actioncam-file-empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+
+  /* Narrow screens: one column, the whole body scrolls; header stays. */
+  @media (max-width: 820px) {
+    dialog.actioncam-modal { width: calc(100vw - 16px); height: calc(100dvh - 16px); }
+    .actioncam-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow-y: auto; }
+    .actioncam-col { min-height: auto; overflow: visible; padding: 14px; }
+    .actioncam-segment button { padding-inline: 4px; font-size: 13px; white-space: normal; line-height: 1.2; }
+    .actioncam-tabs button { padding-inline: 4px; font-size: 13px; }
+    .actioncam-close { min-width: 88px; }
+    .actioncam-col-main { border-right: 0; border-bottom: 1px solid var(--border); }
+    .actioncam-tabs { position: static; margin: 0; padding: 0; border: 0; background: none; }
+    .actioncam-head-meta { display: none; }
+    .actioncam-checks { grid-template-columns: minmax(0, 1fr); }
+  }
+
   /* GoPro live view in the main camera: the switch stays reachable while no
      camera is live, and the GoPro picture is not turned like the webcam. */
   .dashboard-camera-stage.gopro-offered:not(.builtin-primary) .dashboard-camera-zoom { display: flex; }

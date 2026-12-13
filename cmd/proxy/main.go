@@ -100,6 +100,7 @@ func main() {
 		jogMaxXY                = flag.Float64("jog-max-xy-mm-min", jogDefaults.MaxXYMMMin, "maximum XY jog speed in mm/min")
 		jogMaxZ                 = flag.Float64("jog-max-z-mm-min", jogDefaults.MaxZMMMin, "maximum continuous Z jog speed in mm/min")
 		jogMaxZStep             = flag.Float64("jog-max-z-step-mm-min", jogDefaults.MaxZStepMMMin, "maximum selectable Z step speed in mm/min")
+		jogZStep                = flag.Float64("jog-z-step-mm-min", jogDefaults.ZStepMMMin, "default Z step speed in mm/min")
 		jogMaxA                 = flag.Float64("jog-max-a-deg-min", jogDefaults.MaxADegMin, "maximum A-axis jog speed in degrees/min")
 		jogTick                 = flag.Duration("jog-tick", jogDefaults.Tick, "gamepad jog motion tick interval")
 		jogStatus               = flag.Duration("jog-status-interval", jogDefaults.StatusInterval, "status polling interval while a jog lease is armed")
@@ -331,6 +332,7 @@ func main() {
 		MaxXYMMMin:      *jogMaxXY,
 		MaxZMMMin:       *jogMaxZ,
 		MaxZStepMMMin:   *jogMaxZStep,
+		ZStepMMMin:      *jogZStep,
 		MaxADegMin:      *jogMaxA,
 		Tick:            *jogTick,
 		StatusInterval:  *jogStatus,

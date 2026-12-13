@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -107,6 +109,14 @@ type Manager struct {
 	preview  Preview
 	subs     map[int]chan Snapshot
 	nextSub  int
+	// starting counts StartCapture calls waiting or running, so a second
+	// manual Start is refused instead of queuing behind the first.
+	starting atomic.Int32
+}
+
+// Starting reports whether a StartCapture is waiting or running.
+func (m *Manager) Starting() bool {
+	return m != nil && m.starting.Load() > 0
 }
 
 // New validates cfg and returns a Manager. Call Run to start keep-alive.
@@ -320,10 +330,20 @@ func (m *Manager) pollWithLocked(ctx context.Context, c *Client, timeout time.Du
 	now := m.cfg.Now()
 	m.mu.Lock()
 	if st.Recording {
+		// Status 13 is real time only in video mode. In time-lapse video a
+		// HERO8 reports the length of the finished video so far (seen
+		// 2026-12-13: 26 s over 12 min at one frame a second), and in
+		// time-lapse photo it stays 0. Count real time from when capture was
+		// first seen; a time-lapse video already running when Sensei starts
+		// is dated back from its video length.
 		if m.recStart.IsZero() {
 			m.recStart = now
+			if st.Mode == ModeTimelapseVideo && st.RecordingSeconds > 0 && st.TimelapseVideoInterval > 0 {
+				elapsed := float64(st.RecordingSeconds) * timelapseFPS * st.TimelapseVideoInterval
+				m.recStart = now.Add(-time.Duration(elapsed * float64(time.Second)))
+			}
 		}
-		if st.RecordingSeconds == 0 {
+		if st.Mode != ModeVideo || st.RecordingSeconds == 0 {
 			st.RecordingSeconds = int(now.Sub(m.recStart) / time.Second)
 		}
 	} else {
@@ -523,24 +543,74 @@ func (m *Manager) StartCapture(ctx context.Context, req CaptureRequest) error {
 		return fmt.Errorf("unsupported time-lapse interval %gs", req.IntervalSeconds)
 	}
 	m.update(func(s *Snapshot) { s.Enabled = true })
+	m.starting.Add(1)
+	defer m.starting.Add(-1)
+	began := time.Now()
 	m.cmdMu.Lock()
 	defer m.cmdMu.Unlock()
 	err := m.startLocked(ctx, req)
 	m.recordError(err)
+	took := time.Since(began).Round(100 * time.Millisecond)
+	if err != nil {
+		log.Printf("actioncam: start %s failed after %s: %v", req.Mode, took, err)
+	} else {
+		log.Printf("actioncam: start %s ok after %s (%s)", req.Mode, took, m.Snapshot().Transport)
+	}
 	return err
 }
+
+// alreadyCapturing reports whether st records exactly what req asks for, so
+// a repeated Start leaves the running file alone instead of restarting it.
+func alreadyCapturing(st CameraStatus, req CaptureRequest) bool {
+	if !st.Recording || st.Mode != req.Mode {
+		return false
+	}
+	switch req.Mode {
+	case ModeTimelapseVideo:
+		return req.IntervalSeconds == 0 || st.TimelapseVideoInterval == req.IntervalSeconds
+	case ModeTimelapsePhoto:
+		return req.IntervalSeconds == 0 || st.TimelapsePhotoInterval == req.IntervalSeconds
+	default:
+		return true
+	}
+}
+
+// timelapseFPS is the frame rate a HERO8 builds time-lapse video at.
+const timelapseFPS = 30
+
+// shutterAttempts bounds shutter retries. A HERO8 answers 500 while it is
+// still leaving USB webcam or live preview mode, or settling after a mode
+// switch at low battery.
+const shutterAttempts = 4
 
 func (m *Manager) startLocked(ctx context.Context, req CaptureRequest) error {
 	if err := m.ensureOnlineLocked(ctx); err != nil {
 		return err
 	}
-	m.setAction("starting")
 	defer m.setAction("")
-	st, err := m.stopIfBusyLocked(ctx)
+	st, err := m.pollLocked(ctx)
 	if err != nil {
 		return err
 	}
+	if alreadyCapturing(st, req) {
+		return nil
+	}
+	if st.Busy() {
+		m.setAction("stopping")
+		if st, err = m.stopIfBusyLocked(ctx); err != nil {
+			return err
+		}
+	}
+	// A live preview (Wi-Fi stream or USB webcam) makes the camera slow to
+	// switch mode and refuse the shutter. Recording ends the live view
+	// anyway, so end it first. Best effort.
+	m.setAction("starting")
+	_ = m.cli().LiveStream(ctx, false)
+	if m.Snapshot().Transport == TransportUSB {
+		_ = m.cli().WebcamExit(ctx)
+	}
 	if st.Mode != req.Mode {
+		m.setAction("mode")
 		if err := m.cli().SelectMode(ctx, req.Mode); err != nil {
 			return err
 		}
@@ -554,27 +624,32 @@ func (m *Manager) startLocked(ctx context.Context, req CaptureRequest) error {
 			current = st.TimelapsePhotoInterval
 		}
 		if current != req.IntervalSeconds {
+			m.setAction("interval")
 			if err := m.cli().SetInterval(ctx, req.Mode, req.IntervalSeconds); err != nil {
 				return err
 			}
 		}
 	}
-	if err := m.cli().Shutter(ctx, true); err != nil {
+	m.setAction("shutter")
+	for attempt := 1; ; attempt++ {
+		err := m.cli().Shutter(ctx, true)
+		if err == nil {
+			break
+		}
+		if attempt >= shutterAttempts {
+			return fmt.Errorf("camera refused the shutter %d times: %w", attempt, err)
+		}
+		log.Printf("actioncam: shutter attempt %d refused: %v", attempt, err)
 		// Over USB a webcam preview opened since the link came up blocks
-		// the shutter; leave webcam mode and try once more.
-		if m.Snapshot().Transport != TransportUSB {
-			return err
+		// the shutter until the camera leaves webcam mode.
+		if m.Snapshot().Transport == TransportUSB {
+			_ = m.cli().WebcamExit(ctx)
 		}
-		if m.cli().WebcamExit(ctx) != nil {
-			return err
-		}
-		if !sleepCtx(ctx, time.Second) {
+		if !sleepCtx(ctx, time.Duration(3*attempt)*m.cfg.SettleStep) {
 			return ctx.Err()
 		}
-		if err := m.cli().Shutter(ctx, true); err != nil {
-			return err
-		}
 	}
+	m.setAction("confirm")
 	_, err = m.waitLocked(ctx, "capture start", func(s CameraStatus) bool { return s.Recording })
 	return err
 }
@@ -592,8 +667,15 @@ func (m *Manager) StopCapture(ctx context.Context) error {
 	}
 	m.setAction("stopping")
 	defer m.setAction("")
+	began := time.Now()
 	_, err := m.stopIfBusyLocked(ctx)
 	m.recordError(err)
+	took := time.Since(began).Round(100 * time.Millisecond)
+	if err != nil {
+		log.Printf("actioncam: stop failed after %s: %v", took, err)
+	} else {
+		log.Printf("actioncam: stop ok after %s", took)
+	}
 	return err
 }
 

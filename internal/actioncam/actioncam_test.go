@@ -337,3 +337,74 @@ func TestRecordingElapsedWhenCameraReportsNoCounter(t *testing.T) {
 		t.Fatalf("after stop = %d", snap.Camera.RecordingSeconds)
 	}
 }
+
+// A second Start for what the camera already records must not stop and
+// restart it: repeated presses used to cut the recording into pieces.
+func TestStartCaptureKeepsMatchingRecording(t *testing.T) {
+	cam := actioncamtest.New()
+	defer cam.Close()
+	m := newTestManager(t, cam, Config{})
+	ctx := context.Background()
+	req := CaptureRequest{Mode: ModeTimelapseVideo, IntervalSeconds: 2}
+	if err := m.StartCapture(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	before := len(cam.Requests(true))
+	if err := m.StartCapture(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range cam.Requests(true)[before:] {
+		if strings.Contains(r, "shutter") || strings.Contains(r, "sub_mode") || strings.Contains(r, "setting/") {
+			t.Fatalf("repeated start touched the camera: %q", r)
+		}
+	}
+	if _, rec := cam.State(); !rec {
+		t.Fatal("not recording")
+	}
+	// A different interval is a new request: it restarts with the new one.
+	if err := m.StartCapture(ctx, CaptureRequest{Mode: ModeTimelapseVideo, IntervalSeconds: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if tlv, _ := cam.Intervals(); tlv == 2 {
+		t.Fatal("interval not changed")
+	}
+	if m.Starting() {
+		t.Fatal("Starting() still true after the calls returned")
+	}
+}
+
+func TestStartCaptureEndsLivePreviewFirst(t *testing.T) {
+	cam := actioncamtest.New()
+	defer cam.Close()
+	m := newTestManager(t, cam, Config{})
+	ctx := context.Background()
+	if _, err := m.StartLiveStream(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartCapture(ctx, CaptureRequest{Mode: ModeVideo}); err != nil {
+		t.Fatal(err)
+	}
+	if cam.Streaming() {
+		t.Fatal("live preview still on after start")
+	}
+}
+
+// In time-lapse video the HERO8 reports the finished video length in status
+// 13; the snapshot must carry real elapsed time instead.
+func TestTimelapseVideoRecordingSecondsAreRealTime(t *testing.T) {
+	cam := actioncamtest.New()
+	defer cam.Close()
+	now := time.Date(2026, 12, 13, 21, 0, 0, 0, time.UTC)
+	m := newTestManager(t, cam, Config{Now: func() time.Time { return now }})
+	if err := m.StartCapture(context.Background(), CaptureRequest{Mode: ModeTimelapseVideo, IntervalSeconds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	cam.SetProgress(24) // 24 s of video = 12 min at 1 frame/s
+	now = now.Add(12 * time.Minute)
+	if _, err := m.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Snapshot().Camera.RecordingSeconds; got != 720 {
+		t.Fatalf("recording seconds = %d, want 720", got)
+	}
+}

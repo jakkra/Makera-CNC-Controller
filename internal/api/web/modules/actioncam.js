@@ -232,7 +232,9 @@ export function actionCamNow(data) {
   }
   if (cam.encoding) return { headline: "Saving the file…", detail: "The camera is finishing the recording on the SD card.", tone: "recording" };
   if (snap.action === "preview") return { headline: "Taking a preview photo…", detail: "", tone: "" };
-  if (snap.action === "starting") return { headline: "Starting…", detail: "Setting the camera mode before recording.", tone: "" };
+  if (ACTION_PHASES[snap.action] && snap.action !== "preview") {
+    return { headline: "Starting…", detail: ACTION_PHASES[snap.action][0], tone: "" };
+  }
   if (auto.job_active && auto.phase === "held") {
     return { headline: "Paused · the job is on hold", detail: "Recording continues when the job resumes.", tone: "" };
   }
@@ -256,6 +258,37 @@ export function actionCamNow(data) {
     detail: policy.enabled ? "The next file job is recorded automatically (see below)." : "Job recording is off. Use Record now to film by hand.",
     tone: "",
   };
+}
+
+// What the server is doing with the camera right now (Snapshot.action), in
+// words. hint says how long it may take, so a slow start is not mistaken
+// for a lost press.
+const ACTION_PHASES = {
+  connecting: ["Connecting to the camera…", "Looking for it over USB, then Wi-Fi."],
+  waking: ["Waking the camera over Bluetooth…", "This can take up to a minute. No need to press again."],
+  stopping: ["Stopping the previous recording…", "The camera saves the file first."],
+  starting: ["Preparing the camera…", "Ending the live view before recording."],
+  mode: ["Switching camera mode…", "Slow at low battery: up to 30 s."],
+  interval: ["Setting the interval…", ""],
+  shutter: ["Pressing the shutter…", "Retried by itself if the camera is not ready yet."],
+  confirm: ["Waiting for the camera to confirm…", "Recording starts as soon as the camera reports it."],
+  preview: ["Taking a preview photo…", ""],
+};
+
+// actionCamProgress returns { text, hint } while a camera command runs, or
+// null. pending is this page's own request; elapsedSeconds counts it.
+export function actionCamProgress(data, pending = "", elapsedSeconds = 0) {
+  const action = data?.camera?.action || "";
+  const own = {
+    start: "Starting the recording…", stop: "Stopping and saving the file…", connect: "Connecting to the camera…",
+    disconnect: "Disconnecting…", refresh: "Reading camera status…", preview: "Taking a preview photo…",
+    resume: "Handing the camera back to job recording…", files: "Reading the SD card…", delete: "Deleting files…",
+  };
+  if (!action && !pending) return null;
+  const [text, hint] = ACTION_PHASES[action] || [own[pending] || "Working…", ""];
+  const secs = Math.max(0, Math.floor(Number(elapsedSeconds) || 0));
+  const timer = pending && secs >= 2 ? `${secs} s` : "";
+  return { text, hint: [timer, hint].filter(Boolean).join(" · ") };
 }
 
 // A Delete press arms the button; a second press within this window deletes.
@@ -291,6 +324,9 @@ export function mountActionCam({
     playing: "",
     selected: new Set(),
     deleteArmedAt: 0,
+    tab: "preview",
+    pendingSince: 0,
+    tick: null,
   };
   const $ = (id) => document.getElementById(id);
 
@@ -335,8 +371,11 @@ export function mountActionCam({
   function startPolling() {
     if (state.timer) return;
     state.timer = setIntervalRef(() => {
-      if (shouldPoll() && !state.pending) load();
-    }, 3000);
+      if (!shouldPoll()) return;
+      // Once a second while a command runs (to follow its phase), else every 3 s.
+      state.pollCount = (state.pollCount || 0) + 1;
+      if (state.pending || state.data?.camera?.action || state.pollCount % 3 === 0) load();
+    }, 1000);
   }
 
   function buildOptions() {
@@ -403,6 +442,11 @@ export function mountActionCam({
     setTextIfChanged($("actioncam-mode"), readout.mode);
     setTextIfChanged($("actioncam-battery"), readout.battery);
     setTextIfChanged($("actioncam-storage"), readout.storage);
+    const battery = Number(state.data?.camera?.camera?.battery_percent);
+    $("actioncam-battery")?.classList.toggle("is-low", state.data?.camera?.link === "online" && Number.isFinite(battery) && battery <= 15);
+    renderHeader(readout);
+    renderProgress();
+    renderTabs();
 
     const snap = state.data.camera || {};
     const cam = snap.camera || null;
@@ -433,19 +477,75 @@ export function mountActionCam({
       if (document.activeElement !== interval) interval.value = String(state.manualInterval);
       interval.disabled = readOnly || busy || state.manualMode === "video";
     }
+    const capturing = online && !!(cam?.recording || cam?.encoding);
+    const serverBusy = !!snap.action;
     const start = $("actioncam-start");
     if (start) {
-      setTextIfChanged(start, `Start ${actionCamModeLabel(state.manualMode).toLowerCase()}`);
-      start.disabled = readOnly || busy;
+      setTextIfChanged(start, state.pending === "start" || (serverBusy && snap.action !== "stopping") ? "Starting…" : `● Start ${actionCamModeLabel(state.manualMode).toLowerCase()}`);
+      start.hidden = capturing;
+      start.disabled = readOnly || busy || serverBusy;
       setBusy(start, state.pending === "start");
     }
     const stop = $("actioncam-stop");
     if (stop) {
-      stop.disabled = readOnly || busy || !online || !(cam?.recording || cam?.encoding);
+      setTextIfChanged(stop, state.pending === "stop" || (cam?.encoding && !cam?.recording) ? "Saving…" : "■ Stop and save");
+      stop.hidden = !capturing;
+      stop.disabled = readOnly || busy || !capturing;
       setBusy(stop, state.pending === "stop");
     }
     renderPolicy(readOnly, cam);
     renderFiles(cam, readOnly, busy);
+  }
+
+  function renderHeader(readout) {
+    const snap = state.data?.camera || {};
+    const cam = snap.camera || null;
+    const pill = $("actioncam-pill");
+    let text = "Not connected";
+    let tone = "";
+    if (snap.action || state.pending === "start" || state.pending === "connect") { text = "Working…"; tone = "is-busy"; }
+    else if (snap.link === "online" && cam?.recording) { text = `REC ${fmtDuration(cam.recording_seconds)}`; tone = "is-recording"; }
+    else if (snap.link === "online" && cam?.encoding) { text = "Saving…"; tone = "is-busy"; }
+    else if (snap.link === "online") { text = "Ready"; tone = "is-ready"; }
+    else if (snap.link === "connecting") { text = "Connecting…"; tone = "is-busy"; }
+    else if (snap.link === "offline") { text = "Offline"; tone = "is-warn"; }
+    if (pill) {
+      setTextIfChanged(pill, text);
+      for (const c of ["is-recording", "is-ready", "is-busy", "is-warn"]) pill.classList.toggle(c, c === tone);
+    }
+    const meta = snap.link === "online" && cam
+      ? [readout.link.replace(/^Online · /, ""), `battery ${readout.battery}`, readout.mode].filter(Boolean).join(" · ")
+      : "";
+    setTextIfChanged($("actioncam-head-meta"), meta);
+    setTextIfChanged($("actioncam-tab-job-badge"), state.data?.automation?.policy?.enabled ? "On" : "Off");
+  }
+
+  function renderProgress() {
+    const box = $("actioncam-progress");
+    if (!box) return;
+    const elapsed = state.pendingSince ? (Date.now() - state.pendingSince) / 1000 : 0;
+    const progress = actionCamProgress(state.data, state.pending, elapsed);
+    box.hidden = !progress;
+    if (!progress) return;
+    setTextIfChanged($("actioncam-progress-text"), progress.text);
+    setTextIfChanged($("actioncam-progress-hint"), progress.hint);
+  }
+
+  function renderTabs() {
+    for (const button of document.querySelectorAll("[data-actioncam-tab]")) {
+      button.setAttribute("aria-selected", String(button.dataset.actioncamTab === state.tab));
+    }
+    for (const tab of ["preview", "job", "files"]) {
+      const panel = $(`actioncam-panel-${tab}`);
+      if (panel) panel.hidden = tab !== state.tab;
+    }
+  }
+
+  function selectTab(tab) {
+    if (!["preview", "job", "files"].includes(tab)) return;
+    state.tab = tab;
+    render();
+    if (tab === "files" && !state.files && !state.pending && state.data?.camera?.enabled && !state.data?.camera?.camera?.recording) loadFiles();
   }
 
   function renderFiles(cam, readOnly, busy) {
@@ -702,7 +802,7 @@ export function mountActionCam({
     const isPolicy = name === "policy";
     if (isPolicy ? state.policySaving : state.pending) return;
     if (isPolicy) state.policySaving = true;
-    else state.pending = name;
+    else { state.pending = name; state.pendingSince = Date.now(); startTick(); }
     render();
     setStatusMessage(STATUS_KEY, pendingText);
     try {
@@ -716,12 +816,22 @@ export function mountActionCam({
       setStatusMessage(STATUS_KEY, `GoPro ${name} failed: ${error?.message || "no response"}.`, "error", { force: true });
     } finally {
       if (isPolicy) state.policySaving = false;
-      else state.pending = "";
+      else { state.pending = ""; state.pendingSince = 0; stopTick(); }
       if (isPolicy && !state.policyDirty && state.data?.automation?.policy) {
         state.policyDraft = { ...state.data.automation.policy };
       }
       render();
     }
+  }
+
+  function startTick() {
+    if (state.tick) return;
+    state.tick = setIntervalRef(() => renderProgress(), 1000);
+  }
+
+  function stopTick() {
+    if (state.tick) clearIntervalRef(state.tick);
+    state.tick = null;
   }
 
   const post = { method: "POST" };
@@ -789,6 +899,11 @@ export function mountActionCam({
     render();
   }
 
+  function closeModal() {
+    const modal = $("actioncam-modal");
+    if (modal?.open) modal.close();
+  }
+
   function openModal() {
     const modal = $("actioncam-modal");
     if (!modal) return;
@@ -799,9 +914,23 @@ export function mountActionCam({
 
   function bind() {
     bindButtonAction($("dashboard-actioncam-open"), openModal);
-    bindButtonAction($("actioncam-close"), () => {
-      const modal = $("actioncam-modal");
-      if (modal?.open) modal.close();
+    bindButtonAction($("actioncam-close"), closeModal);
+    for (const button of document.querySelectorAll("[data-actioncam-tab]")) {
+      bindButtonAction(button, () => selectTab(button.dataset.actioncamTab));
+    }
+    // A tap on the backdrop (outside the dialog box) closes it. The press
+    // must start there too, so a drag out of a scrolling list does not.
+    const modalEl = $("actioncam-modal");
+    let backdropPress = false;
+    const outside = (event) => {
+      const r = modalEl?.getBoundingClientRect?.();
+      if (!r || event.target !== modalEl) return false;
+      return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+    };
+    modalEl?.addEventListener("pointerdown", (event) => { backdropPress = outside(event); });
+    modalEl?.addEventListener("click", (event) => {
+      if (backdropPress && outside(event)) closeModal();
+      backdropPress = false;
     });
     bindButtonAction($("actioncam-connect"), connectOrDisconnect);
     bindButtonAction($("actioncam-refresh"), () => runAction("refresh", "/api/actioncam/refresh", post,
@@ -851,6 +980,7 @@ export function mountActionCam({
   function stop() {
     if (state.timer) clearIntervalRef(state.timer);
     state.timer = null;
+    stopTick();
   }
 
   return { load, bind, render, stop, state };

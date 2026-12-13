@@ -1,0 +1,12 @@
+  /* Travel-edge buttons under the XY pad and the 20 mm jog increment. */
+  .surface-edges { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; width: min(100%, 440px); justify-self: center; }
+  .surface-edges .surface-goto-title { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+  .surface-edges .surface-goto-title small { font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+  .surface-edges button { min-height: 48px; padding-inline: 4px; justify-content: center; white-space: nowrap; }
+  @media (hover: hover) and (pointer: fine), (min-width: 1180px) {
+    .surface-primary-motion { align-content: center; gap: 14px; }
+    .surface-edges { width: min(50vh, 430px); }
+    .surface-mobile-options[open] > .surface-options-content { grid-template-columns: minmax(0,1.75fr) minmax(0,.7fr) minmax(0,.85fr); }
+    .surface-kiosk-precision { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .surface-kiosk-precision button { padding-inline: 2px; font-size: 13px; }
+  }

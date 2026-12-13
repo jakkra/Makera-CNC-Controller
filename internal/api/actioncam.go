@@ -108,6 +108,12 @@ func (s *Server) postActionCamStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("unsupported time-lapse interval %gs", req.IntervalSeconds))
 		return
 	}
+	// A second press while the camera is still waking or switching mode
+	// would only queue another start behind the first.
+	if s.actionCam.Starting() {
+		writeErr(w, http.StatusConflict, "the GoPro is already starting; wait for it")
+		return
+	}
 	s.actionCamAuto.OperatorOverride()
 	ctx, cancel := context.WithTimeout(r.Context(), actionCamConnectTimeout)
 	defer cancel()

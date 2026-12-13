@@ -1585,6 +1585,7 @@ function goToSurfaceDestination(kind) {
   const destination = surfaceGotoDestination(kind, {
     workOrigin: currentWorkOrigin(),
     learned: normalizeMachineSettings(state.ui.machine).learned,
+    yMarginMM: state.surface.edge_y_margin_mm,
   });
   if (destination.error) {
     setStatusMessage("surface-jog", destination.error, "error", { force: true });

@@ -182,8 +182,13 @@ func TestLiveEndsWhenRecordingStarts(t *testing.T) {
 		t.Fatal("live view kept running while recording")
 	}
 	time.Sleep(100 * time.Millisecond)
+	// Start ends the preview before the shutter; nothing may stop it after.
+	recording := false
 	for _, r := range cam.Requests(true) {
-		if r == "/gp/gpControl/execute?p1=gpStream&c1=stop" {
+		if strings.Contains(r, "shutter?p=1") {
+			recording = true
+		}
+		if recording && r == "/gp/gpControl/execute?p1=gpStream&c1=stop" {
 			t.Fatal("stop command sent to a recording camera")
 		}
 	}

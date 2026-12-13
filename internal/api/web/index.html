@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="styles/mobile.css">
 <link rel="stylesheet" href="styles/actioncam.css">
 <link rel="stylesheet" href="styles/flatten-a.css">
+<link rel="stylesheet" href="styles/surface-edges.css">
 </head>
 <body>
 <template id="machine-readout-template">
@@ -446,7 +447,7 @@
           <div class="surface-options-content">
             <div class="surface-jog-options">
               <label>Motion<select id="surface-jog-motion"><option value="step">Step</option><option value="hold">Hold to move</option></select></label>
-              <label>Increment<select id="surface-jog-step"><option value="10">10 mm / 10°</option><option value="1" selected>1 mm / 1°</option><option value="0.1">0.1 mm / 0.1°</option><option value="0.01">0.01 mm / 0.01°</option></select></label>
+              <label>Increment<select id="surface-jog-step"><option value="20">20 mm / 20°</option><option value="10">10 mm / 10°</option><option value="1" selected>1 mm / 1°</option><option value="0.1">0.1 mm / 0.1°</option><option value="0.01">0.01 mm / 0.01°</option></select></label>
             </div>
             <div class="surface-jog-mode" role="group" aria-label="Jog method">
               <button type="button" id="surface-jog-directional" aria-pressed="true">Directional</button>
@@ -457,6 +458,7 @@
               <button type="button" data-surface-step="0.1" aria-pressed="false" aria-label="0.1 millimetres for XYZ or 0.1 degrees for A">0.1 mm/°</button>
               <button type="button" data-surface-step="1" aria-pressed="true" aria-label="1 millimetre for XYZ or 1 degree for A">1 mm/°</button>
               <button type="button" data-surface-step="10" aria-pressed="false" aria-label="10 millimetres for XYZ or 10 degrees for A">10 mm/°</button>
+              <button type="button" data-surface-step="20" aria-pressed="false" aria-label="20 millimetres for XYZ or 20 degrees for A">20 mm/°</button>
             </div>
             <div class="surface-kiosk-motion" role="group" aria-label="Motion mode">
               <button type="button" data-surface-motion="step" aria-pressed="true">Step</button>
@@ -487,6 +489,13 @@
                 <span class="surface-wheel-caption" aria-hidden="true"><strong>TURN RING</strong><small id="surface-mpg-wheel-step">1 mm / click</small></span>
               </div>
               <div class="surface-hold-controls"><button type="button" data-surface-hold-sign="-1" aria-label="Hold to move selected axis negative">− Hold</button><button type="button" data-surface-hold-sign="1" aria-label="Hold to move selected axis positive">+ Hold</button></div>
+            </div>
+            <div class="surface-edges" role="group" aria-label="Go to travel edge">
+              <span class="surface-goto-title">Travel edge <small id="surface-edge-note">Y stops 30 mm from each end</small></span>
+              <button type="button" data-surface-goto="x_min" title="Move X to its minimum travel, keeping Y" aria-label="Go to X minimum edge">⇤&nbsp;X min</button>
+              <button type="button" data-surface-goto="x_max" title="Move X to its maximum travel, keeping Y" aria-label="Go to X maximum edge">X max&nbsp;⇥</button>
+              <button type="button" data-surface-goto="y_min" title="Move Y toward the front, stopping at the Y edge margin" aria-label="Go to Y minimum edge">⤓&nbsp;Y min</button>
+              <button type="button" data-surface-goto="y_max" title="Move Y toward the back, stopping at the Y edge margin" aria-label="Go to Y maximum edge">Y max&nbsp;⤒</button>
             </div>
           </div>
           <div class="surface-axis-column">
@@ -838,6 +847,7 @@
                 <button type="button" data-z-step-dir="1">Z+</button>
                 <label><span>Step</span>
                   <select id="z-step-distance">
+                    <option value="20">20</option>
                     <option value="10">10</option>
                     <option value="1" selected>1</option>
                     <option value="0.1">0.1</option>
@@ -1024,88 +1034,102 @@
   </div>
 </dialog>
 <dialog id="actioncam-modal" class="actioncam-modal" aria-labelledby="actioncam-title">
-  <div class="machine-settings-modal-head">
+  <div class="actioncam-shell">
+  <header class="actioncam-head">
     <h2 id="actioncam-title">GoPro</h2>
-    <button type="button" id="actioncam-close" aria-label="Close GoPro">Close</button>
-  </div>
+    <span class="actioncam-pill" id="actioncam-pill">-</span>
+    <span class="actioncam-head-meta" id="actioncam-head-meta"></span>
+    <button type="button" id="actioncam-close" class="actioncam-close" aria-label="Close GoPro">Close</button>
+  </header>
   <div class="actioncam-body">
-    <section class="actioncam-now" id="actioncam-now" aria-label="What the camera is doing">
-      <p class="actioncam-headline" id="actioncam-headline">-</p>
-      <p class="actioncam-detail" id="actioncam-detail"></p>
-      <div class="actioncam-actions" id="actioncam-now-actions" hidden>
-        <button type="button" id="actioncam-resume" class="primary">Resume job recording</button>
+    <div class="actioncam-col actioncam-col-main">
+      <section class="actioncam-now" id="actioncam-now" aria-label="What the camera is doing">
+        <p class="actioncam-headline" id="actioncam-headline">-</p>
+        <p class="actioncam-detail" id="actioncam-detail"></p>
+        <div class="actioncam-actions" id="actioncam-now-actions" hidden>
+          <button type="button" id="actioncam-resume" class="primary">Resume job recording</button>
+        </div>
+      </section>
+      <section class="actioncam-record" aria-labelledby="actioncam-record-title">
+        <h3 id="actioncam-record-title" class="actioncam-section-title">Record now</h3>
+        <div class="actioncam-segment" role="group" aria-label="Manual capture mode">
+          <button type="button" data-actioncam-mode="timelapse_video" aria-pressed="true">Time-lapse video</button>
+          <button type="button" data-actioncam-mode="timelapse_photo" aria-pressed="false">Time-lapse photo</button>
+          <button type="button" data-actioncam-mode="video" aria-pressed="false">Video</button>
+        </div>
+        <label class="actioncam-field actioncam-field-inline" for="actioncam-interval"><span>One frame every</span><select id="actioncam-interval"></select></label>
+        <p class="actioncam-explain" id="actioncam-manual-explain"></p>
+        <div class="actioncam-record-buttons">
+          <button type="button" id="actioncam-start" class="primary actioncam-big">Start</button>
+          <button type="button" id="actioncam-stop" class="actioncam-big actioncam-stop">Stop and save</button>
+        </div>
+        <div class="actioncam-progress" id="actioncam-progress" role="status" aria-live="polite" hidden>
+          <span class="actioncam-spinner" aria-hidden="true"></span>
+          <span><strong id="actioncam-progress-text">Working…</strong><small id="actioncam-progress-hint"></small></span>
+        </div>
+      </section>
+      <dl class="actioncam-readout">
+        <div><dt>Connection</dt><dd id="actioncam-link">-</dd></div>
+        <div><dt>Battery</dt><dd id="actioncam-battery">-</dd></div>
+        <div><dt>Camera is set to</dt><dd id="actioncam-mode">-</dd></div>
+        <div><dt>SD card</dt><dd id="actioncam-storage">-</dd></div>
+      </dl>
+      <div class="actioncam-actions">
+        <button type="button" id="actioncam-connect" class="actioncam-connect">Connect</button>
+        <button type="button" id="actioncam-refresh">Refresh</button>
       </div>
-    </section>
-    <dl class="actioncam-readout">
-      <div><dt>Connection</dt><dd id="actioncam-link">-</dd></div>
-      <div><dt>Battery</dt><dd id="actioncam-battery">-</dd></div>
-      <div><dt>Camera is set to</dt><dd id="actioncam-mode">-</dd></div>
-      <div><dt>SD card</dt><dd id="actioncam-storage">-</dd></div>
-    </dl>
-    <div class="actioncam-actions">
-      <button type="button" id="actioncam-connect" class="actioncam-connect">Connect</button>
-      <button type="button" id="actioncam-refresh">Refresh</button>
     </div>
-    <section class="actioncam-section actioncam-preview" aria-labelledby="actioncam-preview-title">
-      <h3 id="actioncam-preview-title" class="actioncam-section-title">Preview</h3>
-      <img id="actioncam-preview-img" class="actioncam-preview-img" alt="Latest preview photo from the GoPro" hidden>
-      <p class="actioncam-explain" id="actioncam-preview-note">No preview photo yet.</p>
-      <div class="actioncam-actions">
-        <button type="button" id="actioncam-preview">Take preview photo</button>
+    <div class="actioncam-col actioncam-col-side">
+      <div class="actioncam-tabs" role="tablist" aria-label="GoPro sections">
+        <button type="button" role="tab" id="actioncam-tab-preview" data-actioncam-tab="preview" aria-selected="true" aria-controls="actioncam-panel-preview">Preview</button>
+        <button type="button" role="tab" id="actioncam-tab-job" data-actioncam-tab="job" aria-selected="false" aria-controls="actioncam-panel-job">Job recording <span class="actioncam-tab-badge" id="actioncam-tab-job-badge"></span></button>
+        <button type="button" role="tab" id="actioncam-tab-files" data-actioncam-tab="files" aria-selected="false" aria-controls="actioncam-panel-files">Recordings</button>
       </div>
-    </section>
-    <fieldset class="actioncam-section">
-      <legend>Record now (manual)</legend>
-      <div class="camera-image-choices" role="group" aria-label="Manual capture mode">
-        <button type="button" data-actioncam-mode="timelapse_video" aria-pressed="true">Time-lapse video</button>
-        <button type="button" data-actioncam-mode="timelapse_photo" aria-pressed="false">Time-lapse photo</button>
-        <button type="button" data-actioncam-mode="video" aria-pressed="false">Video</button>
-      </div>
-      <p class="actioncam-explain" id="actioncam-manual-explain"></p>
-      <div class="actioncam-row">
-        <label class="actioncam-field" for="actioncam-interval"><span>One frame every</span><select id="actioncam-interval"></select></label>
-        <button type="button" id="actioncam-stop">Stop</button>
-        <button type="button" id="actioncam-start" class="primary">Start</button>
-      </div>
-    </fieldset>
-    <fieldset class="actioncam-section">
-      <legend>Record file jobs automatically</legend>
-      <p class="actioncam-summary" id="actioncam-job-summary">-</p>
-      <label class="camera-image-check"><input id="actioncam-auto" type="checkbox"> Record every file job</label>
-      <div class="camera-image-choices" role="group" aria-label="Job capture mode">
-        <button type="button" data-actioncam-policy-mode="timelapse_video" aria-pressed="true">Time-lapse video</button>
-        <button type="button" data-actioncam-policy-mode="timelapse_photo" aria-pressed="false">Time-lapse photo</button>
-        <button type="button" data-actioncam-policy-mode="video" aria-pressed="false">Video</button>
-      </div>
-      <p class="actioncam-explain" id="actioncam-policy-explain"></p>
-      <div class="actioncam-row">
-        <label class="actioncam-field" for="actioncam-policy-interval"><span>One frame every</span><select id="actioncam-policy-interval"></select></label>
-        <label class="actioncam-field" for="actioncam-clip-seconds"><span>Extra real-time clips</span><select id="actioncam-clip-seconds"></select></label>
-      </div>
-      <div class="actioncam-checks" role="group" aria-label="When to add real-time clips">
-        <label class="camera-image-check"><input id="actioncam-clip-start" type="checkbox"> Clip at job start</label>
-        <label class="camera-image-check"><input id="actioncam-clip-tool" type="checkbox"> Clip at tool changes</label>
-        <label class="camera-image-check"><input id="actioncam-clip-end" type="checkbox"> Clip near the end</label>
-        <label class="camera-image-check"><input id="actioncam-stop-on-hold" type="checkbox"> Pause while the job is held</label>
-      </div>
-      <p class="actioncam-explain actioncam-when" id="actioncam-policy-when"></p>
-      <div class="actioncam-save-row">
-        <span class="actioncam-dirty" id="actioncam-policy-dirty" hidden>Unsaved changes</span>
-        <button type="button" id="actioncam-policy-save" class="primary">Save</button>
-      </div>
-    </fieldset>
-    <section class="actioncam-section" aria-labelledby="actioncam-files-title">
-      <h3 id="actioncam-files-title" class="actioncam-section-title">Recordings</h3>
-      <p class="actioncam-explain" id="actioncam-files-note">Files on the camera's SD card, newest first. Sensei never deletes them, also not when a job is aborted or halted.</p>
-      <video id="actioncam-player" class="actioncam-player" controls playsinline preload="metadata" hidden></video>
-      <p class="actioncam-explain" id="actioncam-files-summary" hidden></p>
-      <ul class="actioncam-files" id="actioncam-files" aria-label="Recordings on the SD card"></ul>
-      <div class="actioncam-actions">
-        <button type="button" id="actioncam-files-load">Show recordings</button>
-        <button type="button" id="actioncam-files-all" hidden>Select all</button>
-        <button type="button" id="actioncam-files-delete" class="danger" hidden>Delete selected</button>
-      </div>
-    </section>
+      <section class="actioncam-panel actioncam-preview" id="actioncam-panel-preview" role="tabpanel" aria-labelledby="actioncam-tab-preview">
+        <img id="actioncam-preview-img" class="actioncam-preview-img" alt="Latest preview photo from the GoPro" hidden>
+        <p class="actioncam-explain" id="actioncam-preview-note">No preview photo yet.</p>
+        <div class="actioncam-actions">
+          <button type="button" id="actioncam-preview">Take preview photo</button>
+        </div>
+      </section>
+      <section class="actioncam-panel" id="actioncam-panel-job" role="tabpanel" aria-labelledby="actioncam-tab-job" hidden>
+        <p class="actioncam-summary" id="actioncam-job-summary">-</p>
+        <label class="actioncam-switch"><input id="actioncam-auto" type="checkbox"> <span>Record every file job</span></label>
+        <div class="actioncam-segment" role="group" aria-label="Job capture mode">
+          <button type="button" data-actioncam-policy-mode="timelapse_video" aria-pressed="true">Time-lapse video</button>
+          <button type="button" data-actioncam-policy-mode="timelapse_photo" aria-pressed="false">Time-lapse photo</button>
+          <button type="button" data-actioncam-policy-mode="video" aria-pressed="false">Video</button>
+        </div>
+        <p class="actioncam-explain" id="actioncam-policy-explain"></p>
+        <div class="actioncam-row">
+          <label class="actioncam-field" for="actioncam-policy-interval"><span>One frame every</span><select id="actioncam-policy-interval"></select></label>
+          <label class="actioncam-field" for="actioncam-clip-seconds"><span>Extra real-time clips</span><select id="actioncam-clip-seconds"></select></label>
+        </div>
+        <div class="actioncam-checks" role="group" aria-label="When to add real-time clips">
+          <label class="camera-image-check"><input id="actioncam-clip-start" type="checkbox"> Clip at job start</label>
+          <label class="camera-image-check"><input id="actioncam-clip-tool" type="checkbox"> Clip at tool changes</label>
+          <label class="camera-image-check"><input id="actioncam-clip-end" type="checkbox"> Clip near the end</label>
+          <label class="camera-image-check"><input id="actioncam-stop-on-hold" type="checkbox"> Pause while the job is held</label>
+        </div>
+        <p class="actioncam-explain actioncam-when" id="actioncam-policy-when"></p>
+        <div class="actioncam-save-row">
+          <span class="actioncam-dirty" id="actioncam-policy-dirty" hidden>Unsaved changes</span>
+          <button type="button" id="actioncam-policy-save" class="primary">Save</button>
+        </div>
+      </section>
+      <section class="actioncam-panel" id="actioncam-panel-files" role="tabpanel" aria-labelledby="actioncam-tab-files" hidden>
+        <p class="actioncam-explain" id="actioncam-files-note">Files on the camera's SD card, newest first. Sensei never deletes them, also not when a job is aborted or halted.</p>
+        <video id="actioncam-player" class="actioncam-player" controls playsinline preload="metadata" hidden></video>
+        <p class="actioncam-explain" id="actioncam-files-summary" hidden></p>
+        <ul class="actioncam-files" id="actioncam-files" aria-label="Recordings on the SD card"></ul>
+        <div class="actioncam-actions">
+          <button type="button" id="actioncam-files-load">Show recordings</button>
+          <button type="button" id="actioncam-files-all" hidden>Select all</button>
+          <button type="button" id="actioncam-files-delete" class="danger" hidden>Delete selected</button>
+        </div>
+      </section>
+    </div>
+  </div>
   </div>
 </dialog>
 <dialog id="dashboard-settings-modal" aria-labelledby="dashboard-settings-title">
@@ -1411,7 +1435,8 @@
   <div class="surface-settings-body">
     <label><input id="surface-auto-switch" type="checkbox" checked> Automatically switch view for machine state</label>
     <label>Idle start view<select id="surface-start-view"><option value="jog">Position machine</option><option value="active-job">Active job</option><option value="dashboard">Dashboard</option></select></label>
-    <label>Z step speed<select id="surface-z-step-feed"><option value="0">Server default</option><option value="100">100 mm/min</option><option value="300">300 mm/min</option><option value="600">600 mm/min</option><option value="900">900 mm/min</option></select></label>
+    <label>Z step speed<select id="surface-z-step-feed"><option value="0">Server default</option><option value="300">300 mm/min</option><option value="600">600 mm/min</option><option value="1000">1000 mm/min</option><option value="1500">1500 mm/min</option><option value="2000">2000 mm/min</option></select></label>
+    <label for="surface-edge-y-margin">Y edge margin (mm) <input id="surface-edge-y-margin" type="number" min="0" max="100" step="1" inputmode="numeric" value="30" required></label>
     <label>MPG click feedback<select id="surface-mpg-feedback"><option value="confirmed">Confirmed step</option><option value="detent">Every wheel click</option></select></label>
     <fieldset class="surface-recall-settings">
       <legend>Saved position recall</legend>

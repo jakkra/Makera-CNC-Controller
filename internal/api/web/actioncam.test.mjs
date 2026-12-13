@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { actionCamSelection, actionCamFileRows, actionCamIntervalLabel, actionCamModeExplain, actionCamNow, actionCamPolicySummary, actionCamReadout, actionCamSaveEffect, mountActionCam } from "./modules/actioncam.js";
+import { actionCamProgress, actionCamSelection, actionCamFileRows, actionCamIntervalLabel, actionCamModeExplain, actionCamNow, actionCamPolicySummary, actionCamReadout, actionCamSaveEffect, mountActionCam } from "./modules/actioncam.js";
 
 const policy = {
   enabled: true, mode: "timelapse_video", interval_seconds: 1, clip_seconds: 15,
@@ -376,4 +376,30 @@ test("job settings save while a slow camera command is still running", async () 
   assert.equal(h.cam.state.policyDirty, false);
   assert.equal(h.els["actioncam-policy-dirty"].hidden, true);
   releaseConnect();
+});
+
+test("progress names the server phase and how long this press has waited", () => {
+  assert.equal(actionCamProgress(camState(), ""), null);
+  const waking = actionCamProgress(camState({ camera: { action: "waking" } }), "start", 12.4);
+  assert.match(waking.text, /Waking the camera over Bluetooth/);
+  assert.match(waking.hint, /^12 s · .*up to a minute/);
+  const own = actionCamProgress(camState(), "start", 0);
+  assert.equal(own.text, "Starting the recording…");
+  assert.equal(own.hint, "");
+  // Another device's start still shows here.
+  assert.match(actionCamProgress(camState({ camera: { action: "mode" } }), "").text, /Switching camera mode/);
+});
+
+test("while recording only Stop is offered, and Start comes back after", async () => {
+  let recording = true;
+  const h = makeHarness((url) => {
+    if (url === "/api/actioncam/stop") recording = false;
+    return camState({ camera: { camera: { mode: "timelapse_video", recording, battery_percent: 50, remaining_space_mb: 1000 } } });
+  });
+  await h.cam.load();
+  assert.equal(h.els["actioncam-start"].hidden, true);
+  assert.equal(h.els["actioncam-stop"].hidden, false);
+  await h.click("actioncam-stop");
+  assert.equal(h.els["actioncam-start"].hidden, false);
+  assert.equal(h.els["actioncam-stop"].hidden, true);
 });

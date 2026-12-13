@@ -67,10 +67,13 @@ const (
 
 // Config controls the jog engine.
 type Config struct {
-	Enabled        bool
-	MaxXYMMMin     float64
-	MaxZMMMin      float64
-	MaxZStepMMMin  float64
+	Enabled       bool
+	MaxXYMMMin    float64
+	MaxZMMMin     float64
+	MaxZStepMMMin float64
+	// ZStepMMMin is the Z step speed when the browser picks none. It is
+	// capped at MaxZStepMMMin.
+	ZStepMMMin     float64
 	MaxADegMin     float64
 	Tick           time.Duration
 	StatusInterval time.Duration
@@ -116,10 +119,13 @@ type Logger interface {
 // DefaultConfig returns production-safe defaults.
 func DefaultConfig() Config {
 	return Config{
-		Enabled:         true,
-		MaxXYMMMin:      firmwareMaxXYMMMin,
-		MaxZMMMin:       300,
-		MaxZStepMMMin:   900,
+		Enabled:    true,
+		MaxXYMMMin: firmwareMaxXYMMMin,
+		// Continuous Z (hold, gamepad) coasts for the jog lookahead after
+		// release: about 2.6 mm at 600 mm/min. Steps stop exactly.
+		MaxZMMMin:       600,
+		MaxZStepMMMin:   firmwareMaxZMMMin,
+		ZStepMMMin:      1500,
 		MaxADegMin:      firmwareMaxADegMin,
 		Tick:            20 * time.Millisecond,
 		StatusInterval:  100 * time.Millisecond,
@@ -141,6 +147,10 @@ func (c Config) normalize() Config {
 		c.MaxZStepMMMin = d.MaxZStepMMMin
 	}
 	c.MaxZStepMMMin = min(c.MaxZStepMMMin, firmwareMaxZMMMin)
+	if c.ZStepMMMin <= 0 || math.IsNaN(c.ZStepMMMin) {
+		c.ZStepMMMin = d.ZStepMMMin
+	}
+	c.ZStepMMMin = min(c.ZStepMMMin, c.MaxZStepMMMin)
 	if c.MaxADegMin <= 0 {
 		c.MaxADegMin = d.MaxADegMin
 	}
@@ -208,6 +218,7 @@ type Capabilities struct {
 	MaxXYMMMin       float64      `json:"max_xy_mm_min"`
 	MaxZMMMin        float64      `json:"max_z_mm_min"`
 	MaxZStepMMMin    float64      `json:"max_z_step_mm_min"`
+	ZStepMMMin       float64      `json:"z_step_mm_min,omitempty"`
 	MaxADegMin       float64      `json:"max_a_deg_min"`
 	TickMs           int64        `json:"tick_ms"`
 	StatusIntervalMs int64        `json:"status_interval_ms"`
@@ -376,6 +387,14 @@ func (m *Manager) motionRevisions() motionRevisions {
 	return motionRevisions{motion: m.motionRevision, settled: m.settledRevision}
 }
 
+// defaultZStepFeed is the Z step speed used when a step names none.
+func (m *Manager) defaultZStepFeed() float64 {
+	if m.cfg.MotionPrimitive != MotionPrimitiveInstant {
+		return 0
+	}
+	return min(m.cfg.ZStepMMMin, m.cfg.MaxZStepMMMin)
+}
+
 func (m *Manager) maxZStepFeed() float64 {
 	if m.cfg.MotionPrimitive != MotionPrimitiveInstant {
 		return 0
@@ -395,6 +414,7 @@ func (m *Manager) capabilities(ignore *Session) Capabilities {
 		MaxXYMMMin:       m.cfg.MaxXYMMMin,
 		MaxZMMMin:        m.cfg.MaxZMMMin,
 		MaxZStepMMMin:    m.maxZStepFeed(),
+		ZStepMMMin:       m.defaultZStepFeed(),
 		MaxADegMin:       m.cfg.MaxADegMin,
 		TickMs:           m.cfg.Tick.Milliseconds(),
 		StatusIntervalMs: m.cfg.StatusInterval.Milliseconds(),
@@ -965,6 +985,8 @@ func (s *Session) handleStep(seq int64, axis string, distance, feed float64) {
 			return
 		}
 		cfg.MaxZMMMin = feed
+	} else if axis == "z" && s.mgr.defaultZStepFeed() > 0 {
+		cfg.MaxZMMMin = s.mgr.defaultZStepFeed()
 	}
 	now := s.mgr.now()
 	s.mu.Lock()

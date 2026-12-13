@@ -125,7 +125,7 @@ func TestUSBShutterRecoversFromWebcamMode(t *testing.T) {
 	}
 }
 
-func TestWiFiShutterErrorIsNotRetried(t *testing.T) {
+func TestWiFiShutterErrorNeverUsesWebcamEndpoints(t *testing.T) {
 	cam := actioncamtest.New()
 	defer cam.Close()
 	m := newTestManager(t, cam, Config{})

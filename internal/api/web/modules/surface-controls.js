@@ -428,6 +428,19 @@ export function createSurfaceControls({ state, documentRef = document, performan
         save();
       };
     }
+    const edgeMargin = documentRef.getElementById("surface-edge-y-margin");
+    if (edgeMargin) {
+      edgeMargin.value = String(state.surface.edge_y_margin_mm ?? 30);
+      edgeMargin.onchange = () => {
+        if (!edgeMargin.reportValidity()) {
+          edgeMargin.value = String(state.surface.edge_y_margin_mm ?? 30);
+          return;
+        }
+        state.surface.edge_y_margin_mm = edgeMargin.valueAsNumber;
+        saveSurfaceViewPreferences();
+        callbacks.renderRecallSettings();
+      };
+    }
     const zFeed = documentRef.getElementById("surface-z-step-feed");
     if (zFeed) {
       zFeed.onchange = () => {

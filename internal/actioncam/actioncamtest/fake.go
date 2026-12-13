@@ -34,6 +34,7 @@ type Camera struct {
 	dateTime   string
 	media      []MediaEntry
 	streaming  bool
+	progress   int // status 13
 	// EncodePolls is how many status polls report encoding after a stop.
 	EncodePolls int
 }
@@ -146,7 +147,7 @@ func (c *Camera) status(w http.ResponseWriter, _ *http.Request) {
 		c.encoding--
 	}
 	st := map[string]any{
-		"1": 1, "2": 2, "6": 0, "8": busy, "10": enc, "13": 0, "33": 0, "34": 5839, "35": 1815,
+		"1": 1, "2": 2, "6": 0, "8": busy, "10": enc, "13": c.progress, "33": 0, "34": 5839, "35": 1815,
 		"54": c.spaceKB, "64": 11678, "69": 1, "70": c.battery, "82": 1, "89": c.flatMode, "30": "GP50005181",
 	}
 	settings := map[string]any{"5": c.tlvOption, "30": c.tlpSeconds, "59": 0}
@@ -274,6 +275,9 @@ func (c *Camera) SetDown(down bool) { c.mu.Lock(); c.down = down; c.mu.Unlock() 
 
 // SetUSBDown makes every request on the USB path fail (cable pulled).
 func (c *Camera) SetUSBDown(down bool) { c.mu.Lock(); c.usbDown = down; c.mu.Unlock() }
+
+// SetProgress sets status 13 (video progress).
+func (c *Camera) SetProgress(s int) { c.mu.Lock(); c.progress = s; c.mu.Unlock() }
 
 // SetWebcam puts the camera in (or out of) USB webcam mode.
 func (c *Camera) SetWebcam(on bool) { c.mu.Lock(); c.webcam = on; c.mu.Unlock() }

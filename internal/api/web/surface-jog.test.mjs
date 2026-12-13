@@ -24,12 +24,16 @@ test("Surface preferences keep the established defaults and reject invalid persi
     saved_position_include_z: false,
     saved_position_retract_y: false,
     saved_position_retract_mm: 200,
+    edge_y_margin_mm: 30,
     mpg_axis: "x",
     mpg_feedback: "confirmed",
     position_space: "work",
   });
-  const storage = { getItem: () => JSON.stringify({ auto_switch: false, start_view: "bad", method: "bad", motion: "bad", step_mm: 7, mpg_axis: "bad", mpg_feedback: "bad", position_space: "bad", saved_position_include_y: true }) };
+  const storage = { getItem: () => JSON.stringify({ auto_switch: false, start_view: "bad", method: "bad", motion: "bad", step_mm: 7, mpg_axis: "bad", mpg_feedback: "bad", position_space: "bad", saved_position_include_y: true, edge_y_margin_mm: 500 }) };
   assert.deepEqual(loadSurfaceViewPreferences({ storage }), { ...defaultSurfaceViewPreferences(), auto_switch: false });
+  const twenty = { getItem: () => JSON.stringify({ step_mm: 20, edge_y_margin_mm: 0 }) };
+  assert.equal(loadSurfaceViewPreferences({ storage: twenty }).step_mm, 20);
+  assert.equal(loadSurfaceViewPreferences({ storage: twenty }).edge_y_margin_mm, 0);
 });
 
 test("Surface preferences persist under the stable per-device key", () => {

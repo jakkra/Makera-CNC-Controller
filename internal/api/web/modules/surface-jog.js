@@ -6,6 +6,9 @@ import { movementJogReady } from "./jog.js";
 
 export const SURFACE_VIEW_PREFERENCES_KEY = "cnc-proxy.surface-view-preferences.v1";
 
+// Jog increments offered on the Surface, in mm (or degrees for A).
+export const SURFACE_STEP_CHOICES = Object.freeze([20, 10, 1, 0.1, 0.01]);
+
 export function defaultSurfaceViewPreferences() {
   return {
     auto_switch: true,
@@ -17,6 +20,7 @@ export function defaultSurfaceViewPreferences() {
     saved_position_include_z: false,
     saved_position_retract_y: false,
     saved_position_retract_mm: 200,
+    edge_y_margin_mm: 30,
     mpg_axis: "x",
     mpg_feedback: "confirmed",
     position_space: "work",
@@ -35,12 +39,14 @@ export function loadSurfaceViewPreferences({ storage, key = SURFACE_VIEW_PREFERE
       start_view: ["jog", "active-job", "dashboard"].includes(saved?.start_view) ? saved.start_view : fallback.start_view,
       method: saved?.method === "mpg" ? "mpg" : "directional",
       motion: saved?.motion === "hold" ? "hold" : "step",
-      step_mm: [10, 1, 0.1, 0.01].includes(Number(saved?.step_mm)) ? Number(saved.step_mm) : fallback.step_mm,
+      step_mm: [20, 10, 1, 0.1, 0.01].includes(Number(saved?.step_mm)) ? Number(saved.step_mm) : fallback.step_mm,
       z_step_feed_mm_min: surfaceZStepFeed(saved),
       saved_position_include_z: saved?.saved_position_include_z === true,
       saved_position_retract_y: saved?.saved_position_retract_y === true,
       saved_position_retract_mm: Number(saved?.saved_position_retract_mm) > 0 &&
         Number.isFinite(Number(saved.saved_position_retract_mm)) ? Number(saved.saved_position_retract_mm) : fallback.saved_position_retract_mm,
+      edge_y_margin_mm: Number(saved?.edge_y_margin_mm) >= 0 && Number(saved?.edge_y_margin_mm) <= 100 && saved?.edge_y_margin_mm !== null &&
+        saved?.edge_y_margin_mm !== "" ? Number(saved.edge_y_margin_mm) : fallback.edge_y_margin_mm,
       mpg_axis: ["x", "y", "z", "a"].includes(saved?.mpg_axis) ? saved.mpg_axis : fallback.mpg_axis,
       mpg_feedback: saved?.mpg_feedback === "detent" ? "detent" : fallback.mpg_feedback,
       position_space: saved?.position_space === "machine" ? "machine" : fallback.position_space,
@@ -67,7 +73,7 @@ export function isSurfaceKiosk(windowRef = globalThis.window) {
 }
 
 export function surfaceStepDistance(surface = {}) {
-  return [10, 1, 0.1, 0.01].includes(Number(surface.step_mm)) ? Number(surface.step_mm) : 1;
+  return [20, 10, 1, 0.1, 0.01].includes(Number(surface.step_mm)) ? Number(surface.step_mm) : 1;
 }
 
 export function surfaceZStepFeed(surface, caps) {
@@ -241,12 +247,18 @@ export function createSurfaceJogFeature({
     const includeZ = document?.getElementById("surface-recall-include-z");
     const retract = document?.getElementById("surface-recall-retract-y");
     const retractDistance = document?.getElementById("surface-recall-retract-mm");
+    const edgeMargin = document?.getElementById("surface-edge-y-margin");
+    if (edgeMargin) edgeMargin.disabled = busy;
+    setTextIfChanged(document?.getElementById("surface-edge-note"), `Y stops ${surface.edge_y_margin_mm} mm from each end`);
     if (includeZ) includeZ.disabled = busy;
     if (retract) retract.disabled = busy;
     if (retractDistance) retractDistance.disabled = busy || !surface.saved_position_retract_y;
     const zSpeed = document?.getElementById("surface-z-step-feed");
     if (zSpeed?.options) {
       const limit = Number(j.caps?.max_z_step_mm_min) || 0;
+      const serverDefault = Number(j.caps?.z_step_mm_min) || 0;
+      const first = zSpeed.options[0];
+      if (first && first.value === "0") setTextIfChanged(first, serverDefault > 0 ? `Default (${serverDefault} mm/min)` : "Server default");
       zSpeed.disabled = busy || limit <= 0;
       for (const option of zSpeed.options) option.disabled = Number(option.value) > limit;
       const effectiveFeed = String(surfaceZStepFeed(surface, j.caps || {}));
@@ -306,7 +318,7 @@ export function createSurfaceJogFeature({
 
   function selectSurfaceStep(step) {
     const value = Number(step);
-    state.surface.step_mm = [10, 1, 0.1, 0.01].includes(value) ? value : 1;
+    state.surface.step_mm = [20, 10, 1, 0.1, 0.01].includes(value) ? value : 1;
     const select = document?.getElementById("surface-jog-step");
     if (select && select.value !== String(state.surface.step_mm)) select.value = String(state.surface.step_mm);
     saveSurfaceViewPreferences();
