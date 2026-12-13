@@ -80,7 +80,7 @@ test("overview shortcut opens the newest upload without a countdown and starts i
   assert.equal(tab.ids.get("latest-upload").hidden, false);
   assert.equal(tab.ids.get("latest-upload-name").textContent, "OP10.nc");
   assert.equal(tab.ids.get("latest-upload-meta").textContent, "Fusion/Clock · about 36 min");
-  assert.equal(tab.ids.get("latest-upload-age").textContent, "· 12 min ago");
+  assert.equal(tab.ids.get("latest-upload-age").textContent, " · uploaded 12 min ago");
   assert.equal(tab.ids.get("upload-offer").hidden, true);
   tab.ids.get("latest-upload-open").onclick();
   assert.equal(tab.ids.get("upload-offer").hidden, false);

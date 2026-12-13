@@ -128,6 +128,8 @@ export function mountUpNext({ document, request, setStatusMessage, canStart, rea
     if (!latest) return;
     const item = current.items.reduce((best, entry) => (!best || entry.id > best.id ? entry : best), null);
     latest.hidden = !item || readOnly() || !canStart();
+    // Idle, the job panel's progress row is empty; Up next takes its place.
+    latest.closest?.(".dashboard-job")?.classList.toggle("has-latest-upload", !latest.hidden);
     if (latest.hidden) return;
     const path = relPath(item.path);
     const slash = path.lastIndexOf("/");
@@ -135,7 +137,7 @@ export function mountUpNext({ document, request, setStatusMessage, canStart, rea
     const estimate = summaries.get(summaryKey(item))?.estimated_ms;
     if (latestName) { latestName.textContent = slash >= 0 ? path.slice(slash + 1) : path; latestName.title = path; }
     if (latestMeta) latestMeta.textContent = [folder, estimate > 0 ? formatDuration(estimate) : "", item.ready ? "" : "uploading to the machine"].filter(Boolean).join(" · ");
-    if (latestAge) latestAge.textContent = uploadedAgo(item.ready_at, "· ");
+    if (latestAge) latestAge.textContent = uploadedAgo(item.ready_at, " · uploaded ");
     if (latestOpen) {
       latestOpen.disabled = busy || !item.ready;
       latestOpen.onclick = () => { manual = item; render(); };
