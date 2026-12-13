@@ -14,6 +14,7 @@ export function createDashboardView({
   renderDashboardTelemetry = () => {},
   renderDashboardGcodeStream = () => {},
   drawDashboardGcodePreview = () => {},
+  renderOverrides = () => {},
   relPath = (value) => value || "",
   fmtDuration = (value) => String(value ?? ""),
 } = {}) {
@@ -53,6 +54,7 @@ export function createDashboardView({
       machineState.className = "badge state-" + (machine.state || "Unknown");
     }
     renderMachineReadouts(machine);
+    renderOverrides();
     setText("dashboard-job-title", active.path ? relPath(active.path) : (external ? `External job · ${machine.state || "active"}` : "No active job"));
 
     const progress = document.getElementById("dashboard-progress-bar");

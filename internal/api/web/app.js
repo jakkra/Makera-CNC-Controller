@@ -1,4 +1,5 @@
 import { mountUpNext } from "./modules/up-next.js";
+import { mountOverrides } from "./modules/overrides.js";
 import { createDashboardProfiles, defaultDashboardSettings, normalizeDashboardSettings } from "./modules/dashboard-profiles.js";
 import { createLiveUpdates } from "./modules/live-updates.js";
 import { pointInPolygonOrBoundary, effectiveOutlineGeometry, normalizedClosedPolygon, buildFieldProbePreview as computeFieldProbePreview, DEFAULT_FIELD_SPOT_GAP_MM } from "./modules/outline-geometry.js";
@@ -1083,6 +1084,7 @@ dashboardView = createDashboardView({
   renderDashboardTelemetry,
   renderDashboardGcodeStream,
   drawDashboardGcodePreview,
+  renderOverrides: () => overridesUI?.render(),
   relPath,
   fmtDuration,
 });
@@ -2579,8 +2581,10 @@ function shouldPreserveJogPrediction(...args) { return machineReconciliation.sho
 function reconcileObservedMachineStatus(...args) { return machineReconciliation.reconcileObservedMachineStatus(...args); }
 
 let upcomingUI;
+let overridesUI;
 
 function init() {
+  overridesUI = mountOverrides({ document, request, setStatusMessage, getMachine: () => state.machine, readOnly: () => state.readOnly, afterChange: () => pollMachine() });
   upcomingUI = mountUpNext({ document, request, setStatusMessage, relPath, readOnly: () => state.readOnly, canStart: () => machineActionState() === "Idle" });
   maintenance.mount();
   mountMachineReadouts();

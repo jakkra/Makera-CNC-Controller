@@ -3621,3 +3621,27 @@ func countToolChanges(events []GcodeEvent) int {
 	}
 	return n
 }
+
+func TestSetSpindleOverrideSendsM223AndVerifiesStatus(t *testing.T) {
+	svc, m, tr := serviceWithMachine(t)
+	status := "<Run|MPos:0,0,-5|WPos:0,0,-5|F:800,1000,100|S:10000,10000,100>"
+	m.SetStatus(status)
+	if !tr.ObserveStatusPayload(status) {
+		t.Fatal("running status should parse")
+	}
+	result, err := svc.SetSpindleOverride(80)
+	if err != nil {
+		t.Fatalf("SetSpindleOverride during Run: %v", err)
+	}
+	if !result.Verified || result.Percent != 80 || result.Message != "Spindle override set to 80%." {
+		t.Fatalf("result = %+v", result)
+	}
+	if got := m.Gcodes(); len(got) != 1 || got[0] != "M223 S80" {
+		t.Fatalf("gcodes = %v, want [M223 S80]", got)
+	}
+	for _, percent := range []int{49, 201} {
+		if _, err := svc.SetSpindleOverride(percent); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("SetSpindleOverride(%d) error = %v", percent, err)
+		}
+	}
+}

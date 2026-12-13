@@ -162,14 +162,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/probe/edge", s.probeEdge)
 	mux.HandleFunc("POST /api/probe/flatten-a", s.measureFlattenA)
 	mux.HandleFunc("POST /api/probe/flatten-a/apply", s.applyFlattenA)
-	mux.HandleFunc("POST /api/probe/z", s.probeZ)                 // one serialized Z probe
-	mux.HandleFunc("POST /api/probe/auto-z", s.autoZProbe)        // controller-style M495 auto Z probe
-	mux.HandleFunc("POST /api/probe/floor", s.floorZProbe)        // verified floor Z zero + safe retract
-	mux.HandleFunc("POST /api/probe/3d", s.probe3D)               // controller-style wired M480 3D probe
-	mux.HandleFunc("POST /api/outline/trace", s.traceOutline)     // serialized probe-laser outline trace
-	mux.HandleFunc("GET /api/gcode/log", s.getGcodeLog)           // recent gcode I/O lines
-	mux.HandleFunc("POST /api/control", s.postControl)            // realtime, job-player, or recovery action
-	mux.HandleFunc("POST /api/feed-override", s.postFeedOverride) // body: {percent}; valid while running
+	mux.HandleFunc("POST /api/probe/z", s.probeZ)                       // one serialized Z probe
+	mux.HandleFunc("POST /api/probe/auto-z", s.autoZProbe)              // controller-style M495 auto Z probe
+	mux.HandleFunc("POST /api/probe/floor", s.floorZProbe)              // verified floor Z zero + safe retract
+	mux.HandleFunc("POST /api/probe/3d", s.probe3D)                     // controller-style wired M480 3D probe
+	mux.HandleFunc("POST /api/outline/trace", s.traceOutline)           // serialized probe-laser outline trace
+	mux.HandleFunc("GET /api/gcode/log", s.getGcodeLog)                 // recent gcode I/O lines
+	mux.HandleFunc("POST /api/control", s.postControl)                  // realtime, job-player, or recovery action
+	mux.HandleFunc("POST /api/feed-override", s.postFeedOverride)       // body: {percent}; valid while running
+	mux.HandleFunc("POST /api/spindle-override", s.postSpindleOverride) // body: {percent}; valid while running
 	mux.HandleFunc("POST /api/outputs/spindle-fan", s.postSpindleFan)
 	mux.HandleFunc("POST /api/outputs/auto-vacuum", s.postAutoVacuum) // body: {enabled}; valid while running
 	mux.HandleFunc("GET /api/ui/settings", s.getUISettings)
@@ -938,6 +939,21 @@ func (s *Server) postFeedOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.svc.SetFeedOverride(body.Percent)
+	if err != nil {
+		s.mapError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) postSpindleOverride(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Percent int `json:"percent"`
+	}
+	if !s.decodeJSON(w, r, &body) {
+		return
+	}
+	result, err := s.svc.SetSpindleOverride(body.Percent)
 	if err != nil {
 		s.mapError(w, err)
 		return

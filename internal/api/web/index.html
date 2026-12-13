@@ -18,6 +18,7 @@
 <link rel="stylesheet" href="styles/files-nav.css">
 <link rel="stylesheet" href="styles/latest-upload.css">
 <link rel="stylesheet" href="styles/tool-timeline.css">
+<link rel="stylesheet" href="styles/overrides.css">
 </head>
 <body>
 <template id="machine-readout-template">
@@ -263,6 +264,30 @@
       <section class="dashboard-panel dashboard-machine" data-dashboard-panel="machine">
         <div class="dashboard-heading dashboard-machine-heading"><div><span class="dashboard-eyebrow">Machine</span><h2>Position</h2></div><span id="dashboard-state" class="badge state-Unknown">Unknown</span></div>
         <div class="machine-readout-host" data-machine-readout-host></div>
+        <section id="dashboard-overrides" class="overrides" aria-label="Feed and spindle override">
+          <div class="override-row" data-override="feed">
+            <div class="override-readout"><span>Feed</span><output data-override-value>—</output></div>
+            <div class="override-buttons" role="group" aria-label="Feed override">
+              <button type="button" data-override-delta="-10" aria-label="Feed override down 10 percent">−10</button>
+              <button type="button" data-override-set="50">50</button>
+              <button type="button" data-override-set="100">100</button>
+              <button type="button" data-override-set="150">150</button>
+              <button type="button" data-override-set="200">200</button>
+              <button type="button" data-override-delta="10" aria-label="Feed override up 10 percent">+10</button>
+            </div>
+          </div>
+          <div class="override-row" data-override="spindle">
+            <div class="override-readout"><span>Spindle</span><output data-override-value>—</output></div>
+            <div class="override-buttons" role="group" aria-label="Spindle override">
+              <button type="button" data-override-delta="-10" aria-label="Spindle override down 10 percent">−10</button>
+              <button type="button" data-override-set="50">50</button>
+              <button type="button" data-override-set="100">100</button>
+              <button type="button" data-override-set="150">150</button>
+              <button type="button" data-override-set="200">200</button>
+              <button type="button" data-override-delta="10" aria-label="Spindle override up 10 percent">+10</button>
+            </div>
+          </div>
+        </section>
         <section id="dashboard-tool-timeline" class="tool-timeline" aria-label="Time to next tool change" hidden>
           <div class="tool-timeline-head"><span id="tool-timeline-heading">Next tool change</span><strong id="tool-timeline-eta"></strong></div>
           <div id="tool-timeline-target" class="tool-timeline-target"></div>

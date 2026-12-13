@@ -1548,6 +1548,9 @@ func (m *FakeMachine) applySimulatedGcodeLocked(line string) {
 	if m.applyFeedOverrideLocked(words) {
 		return
 	}
+	if m.applySpindleOverrideLocked(words) {
+		return
+	}
 	if m.applyAutoVacuumLocked(words) {
 		return
 	}
@@ -1775,6 +1778,34 @@ func (m *FakeMachine) applyFeedOverrideLocked(words []fakeGcodeWord) bool {
 		}
 	}
 	m.upsertStatusFieldLocked("F", fmt.Sprintf("%s,%s,%.0f", current, target, percent))
+	return true
+}
+
+// applySpindleOverrideLocked writes M223 S<n> into the S: field's override.
+func (m *FakeMachine) applySpindleOverrideLocked(words []fakeGcodeWord) bool {
+	isM223, percent, hasPercent := false, 0.0, false
+	for _, word := range words {
+		switch word.letter {
+		case 'M':
+			code, subcode := splitFakeGCode(word.value)
+			isM223 = code == 223 && subcode == 0
+		case 'S':
+			percent, hasPercent = word.value, true
+		}
+	}
+	if !isM223 || !hasPercent {
+		return false
+	}
+	parts := []string{"0", "0", "100"}
+	if _, _, fields, ok := parseFakeStatus(m.status); ok {
+		if index := findFakeStatusField(fields, "S"); index >= 0 {
+			if existing := strings.Split(fields[index].value, ","); len(existing) >= 3 {
+				parts = existing
+			}
+		}
+	}
+	parts[2] = fmt.Sprintf("%.0f", percent)
+	m.upsertStatusFieldLocked("S", strings.Join(parts, ","))
 	return true
 }
 

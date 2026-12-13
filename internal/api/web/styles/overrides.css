@@ -1,0 +1,19 @@
+/* Overview feed and spindle override: value, ±10 and one-tap presets. */
+.overrides { display: grid; gap: 6px; margin-top: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.overrides[hidden] { display: none; }
+.override-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; align-items: center; }
+.override-readout { display: grid; gap: 0; }
+.override-readout span { color: var(--muted); font-size: 9px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+.override-readout output { color: var(--text); font: 700 18px/1.15 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.override-row.is-changed .override-readout output { color: var(--warn, #e0a84a); }
+.override-row.is-busy .override-readout output { opacity: .6; }
+.override-buttons { display: grid; grid-template-columns: 1fr 1.1fr 1.1fr 1.1fr 1.1fr 1fr; gap: 4px; }
+.override-buttons button { min-width: 0; min-height: 44px; padding: 0 2px; justify-content: center; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.override-buttons [data-override-delta] { color: var(--muted); background: #151a1f; }
+.override-buttons [data-override-set].is-on { color: #0b1a24; background: var(--accent); border-color: var(--accent); }
+/* The panel above replaces the small ±10 buttons inside the Feed metric. */
+.dashboard-machine .machine-feed-override,
+body[data-active-tab="dashboard"] .dashboard-machine .machine-feed-override { display: none; }
+.dashboard-machine .machine-metric-grid,
+body[data-active-tab="dashboard"] .dashboard-machine .machine-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+body[data-active-tab="dashboard"] .dashboard-machine .machine-metric[data-machine-metric="feed"] { grid-column: auto; grid-template-columns: minmax(0, 1fr); }

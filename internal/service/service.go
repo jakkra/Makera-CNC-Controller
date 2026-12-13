@@ -2579,12 +2579,33 @@ func (s *Service) SetAutoVacuum(enabled bool) (AutoVacuumResult, error) {
 // intentionally not implemented through SendGcode: generic M220 SET commands
 // remain idle-gated along with every other state-changing MDI command.
 func (s *Service) SetFeedOverride(percent int) (FeedOverrideResult, error) {
+	return s.setOverride("Feed", "M220", percent, func(st machine.Status) (float64, bool) {
+		if st.Feed == nil {
+			return 0, false
+		}
+		return st.Feed.Override, true
+	})
+}
+
+// SetSpindleOverride scales the programmed spindle speed with M223, the
+// vendor controller's spindle scale, and verifies it in the S: status field.
+// It is accepted in the same states and range as the feed override.
+func (s *Service) SetSpindleOverride(percent int) (FeedOverrideResult, error) {
+	return s.setOverride("Spindle", "M223", percent, func(st machine.Status) (float64, bool) {
+		if st.Spindle == nil {
+			return 0, false
+		}
+		return st.Spindle.Override, true
+	})
+}
+
+func (s *Service) setOverride(name, code string, percent int, reported func(machine.Status) (float64, bool)) (FeedOverrideResult, error) {
 	res := FeedOverrideResult{Percent: percent}
 	if percent < feedOverrideMinPercent || percent > feedOverrideMaxPercent {
-		return res, fmt.Errorf("%w: feed override must be between %d%% and %d%%", ErrInvalidArgument, feedOverrideMinPercent, feedOverrideMaxPercent)
+		return res, fmt.Errorf("%w: %s override must be between %d%% and %d%%", ErrInvalidArgument, strings.ToLower(name), feedOverrideMinPercent, feedOverrideMaxPercent)
 	}
 
-	command := fmt.Sprintf("M220 S%d", percent)
+	command := fmt.Sprintf("%s S%d", code, percent)
 	err := s.arb.WithMachine(false, func(c *client.Conn) error {
 		s.gcodeLog.Append(gcodelog.DirSend, gcodelog.SourceAPI, command)
 		if _, err := s.sendOperatorGcode(c, command, client.GcodeOpts{ExpectReply: false, Cap: gcodeReplyCap}); err != nil {
@@ -2595,7 +2616,7 @@ func (s *Service) SetFeedOverride(percent int) (FeedOverrideResult, error) {
 			st, err := s.queryRecoveryStatus(c)
 			if err == nil {
 				res.State = st.State
-				if st.Feed != nil && math.Abs(st.Feed.Override-float64(percent)) <= 0.5 {
+				if value, ok := reported(st); ok && math.Abs(value-float64(percent)) <= 0.5 {
 					res.Verified = true
 					return nil
 				}
@@ -2614,9 +2635,9 @@ func (s *Service) SetFeedOverride(percent int) (FeedOverrideResult, error) {
 	}
 
 	if res.Verified {
-		res.Message = fmt.Sprintf("Feed override set to %d%%.", percent)
+		res.Message = fmt.Sprintf("%s override set to %d%%.", name, percent)
 	} else {
-		res.Message = fmt.Sprintf("Feed override command sent for %d%%; status confirmation is pending.", percent)
+		res.Message = fmt.Sprintf("%s override command sent for %d%%; status confirmation is pending.", name, percent)
 	}
 	s.gcodeLog.Append(gcodelog.DirRecv, gcodelog.SourceAPI, res.Message)
 	return res, nil
