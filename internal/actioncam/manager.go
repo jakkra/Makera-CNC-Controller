@@ -112,7 +112,21 @@ type Manager struct {
 	// starting counts StartCapture calls waiting or running, so a second
 	// manual Start is refused instead of queuing behind the first.
 	starting atomic.Int32
+	// streams counts open SD card media streams. The camera answers status
+	// slowly while it serves one, so keep-alive leaves the link alone.
+	streams atomic.Int32
+	// misses counts consecutive failed keep-alive polls on a live Wi-Fi
+	// link; only keepAliveMisses in a row trigger a reconnect. Guarded by
+	// cmdMu.
+	misses int
 }
+
+// keepAliveMisses is how many keep-alive polls in a row may fail before the
+// link is rebuilt. Rebuilding means "nmcli connection up", which drops the
+// association and with it every transfer in flight, so one slow answer must
+// not trigger it (seen 2026-12-14: about 50 rejoins an hour while media
+// downloaded).
+const keepAliveMisses = 3
 
 // Starting reports whether a StartCapture is waiting or running.
 func (m *Manager) Starting() bool {
@@ -239,7 +253,7 @@ func (m *Manager) Run(ctx context.Context) {
 		}
 		delay := m.cfg.PollInterval
 		if m.Snapshot().Enabled && m.cmdMu.TryLock() {
-			err := m.ensureOnlineLocked(ctx)
+			err := m.keepAliveLocked(ctx)
 			m.cmdMu.Unlock()
 			if err != nil {
 				m.mu.Lock()
@@ -357,6 +371,35 @@ func (m *Manager) pollWithLocked(ctx context.Context, c *Client, timeout time.Du
 		s.Link = LinkOnline
 	})
 	return st, nil
+}
+
+// keepAliveLocked is one keep-alive tick. It leaves the link alone while
+// media streams, and tolerates a few slow polls on a live Wi-Fi link before
+// escalating to ensureOnlineLocked, which rejoins the AP.
+func (m *Manager) keepAliveLocked(ctx context.Context) error {
+	if m.streams.Load() > 0 {
+		return nil
+	}
+	m.mu.Lock()
+	wifiUp := m.online && m.transport == TransportWiFi
+	m.mu.Unlock()
+	if wifiUp {
+		if c := m.findUSBLocked(ctx); c != nil {
+			m.misses = 0
+			m.markOnlineLocked(ctx, c, TransportUSB)
+			return nil
+		}
+		if _, err := m.pollLocked(ctx); err == nil {
+			m.misses = 0
+			return nil
+		}
+		m.misses++
+		if m.misses < keepAliveMisses {
+			return nil
+		}
+	}
+	m.misses = 0
+	return m.ensureOnlineLocked(ctx)
 }
 
 // ensureOnlineLocked verifies the camera answers: over USB when a camera is
@@ -791,7 +834,12 @@ func (m *Manager) OpenMediaRange(ctx context.Context, folder, name, rangeHeader 
 	if m == nil {
 		return nil, ErrNotConfigured
 	}
-	return m.cli().OpenMediaRange(ctx, folder, name, rangeHeader)
+	ms, err := m.cli().OpenMediaRange(ctx, folder, name, rangeHeader)
+	if err != nil {
+		return nil, err
+	}
+	ms.Body = m.trackStream(ms.Body)
+	return ms, nil
 }
 
 // OpenMedia streams one SD card file. It does not take the command lock:
@@ -800,7 +848,29 @@ func (m *Manager) OpenMedia(ctx context.Context, folder, name string) (io.ReadCl
 	if m == nil {
 		return nil, 0, ErrNotConfigured
 	}
-	return m.cli().OpenMedia(ctx, folder, name)
+	body, n, err := m.cli().OpenMedia(ctx, folder, name)
+	if err != nil {
+		return nil, 0, err
+	}
+	return m.trackStream(body), n, nil
+}
+
+// trackStream counts body as an open media stream until it is closed.
+func (m *Manager) trackStream(body io.ReadCloser) io.ReadCloser {
+	m.streams.Add(1)
+	return &trackedStream{ReadCloser: body, done: func() { m.streams.Add(-1) }}
+}
+
+type trackedStream struct {
+	io.ReadCloser
+	once sync.Once
+	done func()
+}
+
+func (t *trackedStream) Close() error {
+	err := t.ReadCloser.Close()
+	t.once.Do(t.done)
+	return err
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

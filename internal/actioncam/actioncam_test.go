@@ -408,3 +408,57 @@ func TestTimelapseVideoRecordingSecondsAreRealTime(t *testing.T) {
 		t.Fatalf("recording seconds = %d, want 720", got)
 	}
 }
+
+func TestKeepAliveLeavesTheLinkAloneWhileMediaStreams(t *testing.T) {
+	cam := actioncamtest.New()
+	defer cam.Close()
+	cam.SetMedia([]actioncamtest.MediaEntry{{Name: "GH010006.MP4", Size: 4, Cre: 1577881078, Body: "mp4!"}})
+	link := &fakeLink{onJoin: func() { cam.SetDown(false) }}
+	m := newTestManager(t, cam, Config{Joiner: link})
+	if err := m.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	body, _, err := m.OpenMedia(context.Background(), "100GOPRO", "GH010006.MP4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cam.SetDown(true) // status stops answering while the camera serves the file
+	for i := 0; i < 5; i++ {
+		if err := m.keepAliveLocked(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls := link.Calls(); len(calls) != 0 {
+		t.Fatalf("rejoined during a download: %v", calls)
+	}
+	body.Close()
+	body.Close() // a second close must not count the stream twice
+	if n := m.streams.Load(); n != 0 {
+		t.Fatalf("streams = %d", n)
+	}
+}
+
+func TestKeepAliveRejoinsOnlyAfterRepeatedMisses(t *testing.T) {
+	cam := actioncamtest.New()
+	defer cam.Close()
+	link := &fakeLink{onJoin: func() { cam.SetDown(false) }}
+	m := newTestManager(t, cam, Config{Joiner: link})
+	if err := m.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cam.SetDown(true)
+	for i := 1; i < keepAliveMisses; i++ {
+		if err := m.keepAliveLocked(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if calls := link.Calls(); len(calls) != 0 {
+			t.Fatalf("rejoined after %d missed polls: %v", i, calls)
+		}
+	}
+	if err := m.keepAliveLocked(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(link.Calls(), ","); got != "join" {
+		t.Fatalf("link calls = %s", got)
+	}
+}
