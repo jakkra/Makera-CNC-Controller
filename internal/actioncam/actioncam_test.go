@@ -462,3 +462,35 @@ func TestKeepAliveRejoinsOnlyAfterRepeatedMisses(t *testing.T) {
 		t.Fatalf("link calls = %s", got)
 	}
 }
+
+func TestRunResumesALinkThatAlreadyAnswers(t *testing.T) {
+	cam := actioncamtest.New()
+	defer cam.Close()
+	link := &fakeLink{}
+	m := newTestManager(t, cam, Config{Joiner: link, Waker: link, PollInterval: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, func() bool { s := m.Snapshot(); return s.Enabled && s.Link == LinkOnline })
+	if calls := link.Calls(); len(calls) != 0 {
+		t.Fatalf("joined or woke the camera: %v", calls)
+	}
+}
+
+func TestRunLeavesAnUnreachableCameraIdle(t *testing.T) {
+	cam := actioncamtest.New()
+	defer cam.Close()
+	cam.SetDown(true)
+	link := &fakeLink{}
+	m := newTestManager(t, cam, Config{Joiner: link, Waker: link, PollInterval: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-done
+	if s := m.Snapshot(); s.Enabled || s.Link != LinkIdle || len(link.Calls()) != 0 {
+		t.Fatalf("snapshot = %+v calls = %v", s, link.Calls())
+	}
+}

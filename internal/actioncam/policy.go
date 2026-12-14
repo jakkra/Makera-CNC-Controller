@@ -36,6 +36,11 @@ type PolicyConfig struct {
 	// Capture is stopped below this free space so the SD card never fills
 	// mid-file (the camera then may not close the file cleanly).
 	MinCaptureFreeMB int `json:"min_capture_free_mb"`
+	// KeepCaptureAfterJob leaves a running capture alone when the job ends.
+	// By default the end of a job stops any capture the camera is running,
+	// also one the operator started by hand and also with Enabled off, so a
+	// recording never runs on over an empty machine.
+	KeepCaptureAfterJob bool `json:"keep_capture_after_job"`
 }
 
 // DefaultPolicy is time-lapse video at 1 s with short clips at job start,
@@ -205,7 +210,11 @@ type Automation struct {
 	// manual: the operator issued a camera command during this job; the
 	// policy stands aside until the next job starts.
 	manual bool
-	status AutomationStatus
+	// stopAfterJob asks the worker to stop whatever capture is running
+	// because a job just ended; stopTries bounds its retries.
+	stopAfterJob bool
+	stopTries    int
+	status       AutomationStatus
 
 	signal chan struct{}
 }
@@ -391,6 +400,7 @@ func (a *Automation) Observe(st machine.Status) {
 		a.nearEndDone = false
 		a.changeClipped = false
 		a.manual = false
+		a.stopAfterJob = false
 		a.toolChanging = isToolChange(st)
 		a.haveTool = st.Tool != nil
 		if st.Tool != nil {
@@ -488,6 +498,44 @@ func (a *Automation) endJobLocked(event string) {
 		a.eventLocked(event)
 	}
 	a.wantCapture = false
+	if !a.policy.KeepCaptureAfterJob {
+		a.stopAfterJob = true
+		a.stopTries = 0
+	}
+}
+
+// stopAfterJobCapture stops a capture still running after a job ended,
+// whoever started it. It acts only on a fresh camera status (link online),
+// never wakes or joins the camera for it, and gives up after three tries.
+func (a *Automation) stopAfterJobCapture(ctx context.Context) error {
+	a.mu.Lock()
+	if !a.stopAfterJob || a.wantCapture {
+		a.mu.Unlock()
+		return nil
+	}
+	a.stopAfterJob = false
+	a.stopTries++
+	tries := a.stopTries
+	a.mu.Unlock()
+	snap := a.rec.Snapshot()
+	if snap.Link != LinkOnline || snap.Camera == nil || !snap.Camera.Recording {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	err := a.rec.StopCapture(cctx)
+	cancel()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err != nil {
+		if tries < 3 {
+			a.stopAfterJob = true
+		}
+		return fmt.Errorf("stop capture after job: %w", err)
+	}
+	a.owns = false
+	a.status.LastError = ""
+	a.eventLocked("job ended: stopped the running capture")
+	return nil
 }
 
 // Run consumes machine statuses and drives the camera until ctx ends.
@@ -553,7 +601,10 @@ func (a *Automation) step(ctx context.Context) error {
 			}
 			continue
 		}
-		return a.reconcile(ctx, p)
+		if err := a.reconcile(ctx, p); err != nil {
+			return err
+		}
+		return a.stopAfterJobCapture(ctx)
 	}
 }
 

@@ -243,6 +243,7 @@ func (m *Manager) update(fn func(*Snapshot)) {
 // Run keeps the link up while enabled, polling status every PollInterval
 // and reconnecting with backoff after failures.
 func (m *Manager) Run(ctx context.Context) {
+	m.resumeIfReachable(ctx)
 	timer := time.NewTimer(m.cfg.PollInterval)
 	defer timer.Stop()
 	for {
@@ -279,6 +280,31 @@ func (m *Manager) Run(ctx context.Context) {
 		}
 		timer.Reset(delay)
 	}
+}
+
+// resumeIfReachable turns keep-alive back on after a Sensei restart when the
+// camera already answers (over USB or the Wi-Fi the host is on), without
+// joining its AP or waking it. A restart mid-job otherwise leaves the link
+// idle, and the job-end stop would not see a capture that is running.
+func (m *Manager) resumeIfReachable(ctx context.Context) {
+	if m.Snapshot().Enabled || !m.cmdMu.TryLock() {
+		return
+	}
+	defer m.cmdMu.Unlock()
+	if c := m.findUSBLocked(ctx); c != nil {
+		m.update(func(s *Snapshot) { s.Enabled = true })
+		m.markOnlineLocked(ctx, c, TransportUSB)
+		return
+	}
+	if _, err := m.pollWithLocked(ctx, m.wifi, 3*time.Second); err != nil {
+		m.update(func(s *Snapshot) { s.Link = LinkIdle })
+		return
+	}
+	m.update(func(s *Snapshot) { s.Enabled = true })
+	m.mu.Lock()
+	m.transport = TransportWiFi
+	m.mu.Unlock()
+	m.markOnlineLocked(ctx, m.wifi, TransportWiFi)
 }
 
 // Connect enables keep-alive and brings the link up now (Wi-Fi join, BLE

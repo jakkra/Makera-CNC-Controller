@@ -314,12 +314,11 @@ func TestAutomationOperatorOverrideStandsAsideUntilNextJob(t *testing.T) {
 	h.send(job(machine.Run, 98, 2))
 	h.send(machine.Status{State: machine.Idle})
 	time.Sleep(30 * time.Millisecond)
-	if c := h.rec.Calls(); c != "start:timelapse_video" {
-		t.Fatalf("policy acted while manual: %q", c)
-	}
+	// Only the job end acts: it stops the capture still running.
+	h.waitCalls("start:timelapse_video,stop")
 	// Next job: policy is back.
 	h.send(job(machine.Run, 1, 1))
-	h.waitCalls("start:timelapse_video,start:timelapse_video")
+	h.waitCalls("start:timelapse_video,stop,start:timelapse_video")
 }
 
 func TestAutomationIgnoresUnknownMachineState(t *testing.T) {
@@ -386,4 +385,35 @@ func TestAutomationResumeJobAfterManualStop(t *testing.T) {
 	}
 	h.waitCalls("start:timelapse_video,start:timelapse_video")
 	h.waitPhase("timelapse")
+}
+
+func TestJobEndStopsACaptureStartedByHand(t *testing.T) {
+	p := DefaultPolicy()
+	p.Enabled = false
+	rec := &fakeRecorder{}
+	h := startAutomation(t, rec, &p)
+	h.send(job(machine.Run, 1, 1))
+	rec.set(func(c *CameraStatus) { c.Recording = true }) // operator pressed record
+	h.send(job(machine.Run, 50, 1))
+	time.Sleep(20 * time.Millisecond)
+	if c := rec.Calls(); c != "" {
+		t.Fatalf("acted mid-job: %q", c)
+	}
+	h.send(machine.Status{State: machine.Idle})
+	h.waitCalls("stop")
+}
+
+func TestJobEndKeepsCaptureWhenAsked(t *testing.T) {
+	p := DefaultPolicy()
+	p.Enabled = false
+	p.KeepCaptureAfterJob = true
+	rec := &fakeRecorder{}
+	h := startAutomation(t, rec, &p)
+	h.send(job(machine.Run, 1, 1))
+	rec.set(func(c *CameraStatus) { c.Recording = true })
+	h.send(machine.Status{State: machine.Idle})
+	time.Sleep(30 * time.Millisecond)
+	if c := rec.Calls(); c != "" {
+		t.Fatalf("calls = %q", c)
+	}
 }
