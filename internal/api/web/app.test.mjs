@@ -8737,3 +8737,19 @@ test("movement arm uses fresh Pause without relaxing the origin gate", () => {
  state.machine.state = "Run";
  assert.equal(vm.runInContext("movementArmAvailable()",ctx),false);
 });
+
+test("travel-edge moves use the configured feed maximum while other targets keep the tap feed", () => {
+  const state = {
+    ui: { machine: { safe_z_disabled: false, safe_z_mm: 5 } },
+    machine: { mpos: { x: 1, y: 2, z: 3 } },
+    jog: { caps: { enabled: true }, link: "online", armed: true, targetPending: 0, targetMotionPending: 0, zStepPending: 0, workMovePending: 0, target: null },
+  };
+  const sent = [];
+  const document = { getElementById: (id) => (id === "tap-feed-mm-min" ? { value: "600", setCustomValidity() {} } : null), querySelector: () => null };
+  const feature = makeWorkMoveFeature({ state, document, sendJog: (message) => { sent.push(message); return sent.length; } });
+  feature.sendTapMove({ x: -206.5 }, "X min edge", { fullSpeed: true });
+  assert.equal(sent[0].feed_mm_min, 1200); // the configured feed maximum in this fixture
+  state.jog.targetPending = 0; state.jog.targetMotionPending = 0;
+  feature.sendTapMove({ x: -100 }, "Work origin");
+  assert.equal(sent[1].feed_mm_min, 600);
+});

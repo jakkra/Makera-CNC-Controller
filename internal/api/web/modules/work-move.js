@@ -220,7 +220,7 @@ export function createWorkMoveInteractions({
     renderJog();
   }
 
-  function sendTapMove(target, labelOverride = "", { requireSafeZ = false, fastSafeZ = false, yRetractMM = 0 } = {}) {
+  function sendTapMove(target, labelOverride = "", { requireSafeZ = false, fastSafeZ = false, yRetractMM = 0, fullSpeed = false } = {}) {
     if (getJogLink() !== "online") {
       setTapFeedback("Jog service is not connected.", "error");
       connectJog();
@@ -233,7 +233,10 @@ export function createWorkMoveInteractions({
     if (tapMoveTargetBusy() || getJogZStepPending() || hasPendingOriginOperation()) return;
     let feed;
     try {
-      feed = currentTapFeed();
+      // Travel-edge moves are long single-axis traverses: use the top of the
+      // configured feed range (at most the Z1 XY maximum, 3000 mm/min)
+      // instead of the tap feed.
+      feed = fullSpeed ? Math.min(3000, feedBoundsFor(getMachineSettings()).max) : currentTapFeed();
     } catch (e) {
       setTapFeedback(e.message, "error");
       return;

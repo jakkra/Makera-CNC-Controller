@@ -1593,7 +1593,7 @@ function goToSurfaceDestination(kind) {
     setStatusMessage("surface-jog", destination.error, "error", { force: true });
     return false;
   }
-  sendTapMove(destination.target, destination.label);
+  sendTapMove(destination.target, destination.label, { fullSpeed: /^[xy]_(min|max)$/.test(kind) });
   return true;
 }
 
