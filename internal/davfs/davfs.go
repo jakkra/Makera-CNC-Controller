@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -43,6 +44,7 @@ import (
 type FS struct {
 	svc              *service.Service
 	movementDisarmer MovementDisarmer
+	rangeMu          sync.RWMutex // exclude publication of a new prefix during COPY/MOVE
 }
 
 // MovementDisarmer releases an interactive movement lease after a WebDAV save
@@ -86,18 +88,55 @@ func (fs *FS) Handler(prefix string) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), requestMethodKey{}, r.Method)
+		if r.Method == "COPY" || r.Method == "MOVE" {
+			// x/net/webdav can remove an overwrite destination before Rename
+			// or before opening the first child of a copied directory. Check
+			// the entire source first, while ranged PUTs can still buffer.
+			fs.rangeMu.RLock()
+			defer fs.rangeMu.RUnlock()
+			src, ok := stripHandlerPrefix(prefix, r.URL.Path)
+			recursive := r.Method == "MOVE" || r.Header.Get("Depth") != "0"
+			if ok && fs.incompleteSource(src, recursive) {
+				http.Error(w, "source contains an incomplete upload", http.StatusConflict)
+				return
+			}
+		}
 		if r.Method == http.MethodPut {
 			cr, ok, err := parseContentRange(r.Header.Get("Content-Range"))
 			if err != nil {
 				http.Error(w, "invalid Content-Range", http.StatusBadRequest)
 				return
 			}
+			// x/net/webdav calls Close even if copying the body failed. Keep
+			// the result available to the staged file before it publishes.
+			body := &putBody{ReadCloser: r.Body, length: r.ContentLength}
 			if ok {
-				ctx = context.WithValue(ctx, requestContentRangeKey{}, cr)
+				body.part = &cr
 			}
+			r.Body = body
+			ctx = context.WithValue(ctx, putBodyKey{}, body)
 		}
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (fs *FS) incompleteSource(name string, recursive bool) bool {
+	root := fs.svc.Root()
+	if !isRoot(name) {
+		entry, ok := fs.svc.Lookup(svcPath(name))
+		if !ok || !entry.IsDir {
+			return ok && entry.IncompleteUpload()
+		}
+		root = entry.Path
+	}
+	if recursive {
+		for _, child := range fs.svc.Files() {
+			if strings.HasPrefix(child.Path, root+"/") && child.IncompleteUpload() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (fs *FS) cacheValidationPending(w http.ResponseWriter, r *http.Request, prefix string) bool {
@@ -334,7 +373,7 @@ func (fs *FS) OpenFile(ctx context.Context, name string, flag int, perm os.FileM
 		if method == "LOCK" {
 			return newDiscardFile(name), nil
 		}
-		return newWriteFile(fs.svc, svcPath(name), contentRangeFromContext(ctx), fs.movementDisarmer)
+		return newWriteFile(ctx, fs, svcPath(name))
 	}
 	// Read or directory open.
 	if isRoot(name) {
@@ -368,6 +407,10 @@ func (fs *FS) OpenFile(ctx context.Context, name string, flag int, perm os.FileM
 		default:
 			return nil, os.ErrNotExist
 		}
+	}
+	if method == "COPY" && e.IncompleteUpload() {
+		rc.Close()
+		return nil, os.ErrPermission
 	}
 	return newReadFile(rc, e), nil
 }
@@ -455,7 +498,22 @@ func isJunk(name string) bool {
 }
 
 type requestMethodKey struct{}
-type requestContentRangeKey struct{}
+type putBodyKey struct{}
+
+type putBody struct {
+	io.ReadCloser
+	length   int64
+	read     int64
+	complete bool
+	part     *contentRange
+}
+
+func (b *putBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.read += int64(n)
+	b.complete = err == io.EOF && (b.length < 0 || b.read == b.length)
+	return n, err
+}
 
 type contentRange struct {
 	start int64
@@ -468,13 +526,6 @@ func requestMethod(ctx context.Context) string {
 		return method
 	}
 	return ""
-}
-
-func contentRangeFromContext(ctx context.Context) *contentRange {
-	if cr, ok := ctx.Value(requestContentRangeKey{}).(contentRange); ok {
-		return &cr
-	}
-	return nil
 }
 
 func parseContentRange(raw string) (contentRange, bool, error) {

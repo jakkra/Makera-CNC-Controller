@@ -376,7 +376,6 @@ func TestRenamePendingUploadStoreFailureRollsBackCacheMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	destCache := svc.cacheNameFor("/sd/gcodes/final.nc")
 	forceStoreFlushFailure(t, statePath)
 
 	if err := svc.Rename("upload.tmp", "final.nc"); err == nil {
@@ -396,10 +395,12 @@ func TestRenamePendingUploadStoreFailureRollsBackCacheMove(t *testing.T) {
 	if !bytes.Equal(got, content) {
 		t.Fatalf("source cache after failed rename = %q, want %q", string(got), string(content))
 	}
-	if _, err := os.Stat(destCache); err == nil {
-		t.Fatal("destination cache file leaked after failed rename")
-	} else if !errors.Is(err, os.ErrNotExist) {
+	files, err := os.ReadDir(st.CacheDir())
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name() != filepath.Base(entry.CachePath) {
+		t.Fatalf("unexpected cache files after failed rename: %v", files)
 	}
 }
 
@@ -1615,8 +1616,8 @@ func TestActiveGcodeLoadsRunningFileFromFirmwareProgress(t *testing.T) {
 	for time.Now().Before(deadline) {
 		if got := svc.store.ActiveGcodePath(); got == runningPath {
 			active := svc.ActiveGcode()
-			if active.Path != runningPath || active.Entry == nil || active.Entry.Sync != store.RemoteOnly || !active.Runnable {
-				t.Fatalf("active = %+v, want remote-only running path", active)
+			if active.Path != runningPath || active.Entry == nil || active.Entry.Sync != store.RemoteOnly || active.Runnable {
+				t.Fatalf("active = %+v, a path-only observation cannot authorize a new start", active)
 			}
 			if active.Entry.CachePath != "" || active.Preview != nil {
 				t.Fatalf("active unexpectedly loaded cache/preview: %+v", active)
@@ -2712,9 +2713,7 @@ func TestExecutionContextStatusDoesNotInventSpindleDirection(t *testing.T) {
 
 func TestExecutionContextRecoversModalSpindleFromActiveGcode(t *testing.T) {
 	svc, st := newService(t)
-	if _, err := svc.Upload("modal-spindle.nc", strings.NewReader("S9000\nM4\nG1 X1\nM5\n")); err != nil {
-		t.Fatal(err)
-	}
+	entry := putCachedEntry(t, svc, "modal-spindle.nc", []byte("S9000\nM4\nG4 S2\nM5\n"), store.Synced)
 	if err := st.SetActiveGcodePath("/sd/gcodes/modal-spindle.nc"); err != nil {
 		t.Fatal(err)
 	}
@@ -2723,6 +2722,17 @@ func TestExecutionContextRecoversModalSpindleFromActiveGcode(t *testing.T) {
 		t.Fatal("status should parse")
 	}
 	observed.ObservedAt = time.Now()
+	svc.observeExecutionStatus(observed)
+
+	if got := svc.ExecutionContext().Spindle; got.SpeedKnown || got.Direction != "" {
+		t.Fatalf("preview supplied a spindle command: %+v", got)
+	}
+	svc.activeProbeMu.Lock()
+	svc.activePlayback = protocol.PlayStatus{Path: entry.Path, MD5: entry.MD5}
+	svc.activeProbeMu.Unlock()
+	if err := st.SetActiveGcodePath("/sd/gcodes/another-preview.nc"); err != nil {
+		t.Fatal(err)
+	}
 	svc.observeExecutionStatus(observed)
 
 	context := svc.ExecutionContext()

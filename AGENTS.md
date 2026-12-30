@@ -83,9 +83,9 @@ node --test internal/api/web/
 - `-mod=mod` everywhere: `vendor/` holds the Makera suite, not Go vendoring,
   and tricks the toolchain otherwise. Go lives at `/usr/local/go/bin/go` on
   the dev machine.
-- Special builds: `CGO_ENABLED=1 go test -tags cgo_compat ./internal/quicklz/`
+- Special builds: `CGO_ENABLED=1 go test -mod=mod -tags cgo_compat ./internal/quicklz/`
   cross-validates the QuickLZ port byte-exactly against the firmware C code;
-  `go build -tags tray ./cmd/tray` builds the native menu-bar app (cgo).
+  `go build -mod=mod -tags tray ./cmd/tray` builds the native menu-bar app (cgo).
 - `cmd/fakemachine` emulates the firmware's framed protocol (management
   commands, upload/download handshakes, `.lz` handling) — use it for
   end-to-end work without hardware. Test machine when on its LAN:
@@ -122,7 +122,10 @@ MD5 is always of the uncompressed content. Wire escaping: space→0x01, ?→0x02
 
 Known firmware quirks (verified on hardware, don't "fix" symptoms of these):
 - Firmware does NOT verify CRC on receive; the controller DOES.
-- `md5sum` has no LOAD framing and doesn't parse `-e`; replies NORMAL_INFO.
+- Supported machines reply to `md5sum` with NORMAL_INFO and no LOAD framing.
+  The command does not parse `-e`. Z1 firmware 1.1.2 does not answer it.
+  Keep metadata queries model-gated. Transfer handshakes and the Z1 active
+  player query (`0xB7`) still supply file identity.
 - `diagnose` replies DIAG_RES, not NORMAL_INFO.
 - Console commands like `version` produce output but no `ok` (socket may EOF).
 - Motion/state-changing gcode (G4 dwell, M400, G0/G1, modal sets, etc.)
@@ -137,10 +140,9 @@ Known firmware quirks (verified on hardware, don't "fix" symptoms of these):
 Injection & control model (both modes — proxy alone OR with controller attached):
 - **gcode/MDI** (`service.SendGcode`): read-only queries (`protocol.IsStatusQuery`
   — M114/M115/M119, version/model/ftype, `$`/`$G`/…, N-number tolerated) run
-  regardless of state; everything else is idle-gated via
-  `WithMachine(requireIdle)` and returns ErrNotIdle (HTTP 503, retryable) while a
-  program runs — so the proxy can never disturb a controller-driven job. The
-  tracker reflects controller-driven Run state via sniffed STATUS_RES.
+  regardless of state. Other commands need a fresh Idle state or a suspended
+  job in Pause where `protocol.CanRunWhilePaused` permits that command.
+  Track controller-driven Run state through sniffed STATUS_RES.
 - **realtime control** `!`/`~`/0x18 (`service.SendControl` → `arbiter.SendControl`)
   is OUT-OF-BAND: it does NOT take `opMu`, so an emergency halt preempts an
   in-flight blocking move instead of queuing behind it (a CTRL_SINGLE frame is
@@ -155,21 +157,52 @@ Injection & control model (both modes — proxy alone OR with controller attache
 - **gamepad jog** (`internal/jog`, authenticated `GET /api/jog/ws`) is a
   long-lived interactive lease, not regular MDI. `Arbiter.AcquireJog` holds
   `opMu` for the session duration, so sync/reconcile/file operations cannot
-  interleave with jog motion. Owner mode uses the owner connection; relay mode
-  uses an interactive injection lease only while the machine is freshly `Idle`.
-  During relay jog, controller `?` polls are answered from cache, proxy status
-  polls update the tracker and jog client, and any controller non-status frame
-  aborts the jog lease before that frame is flushed to the machine. Jog motion is
-  server-generated XYZ-only `G53 G0` from fresh parsed `MPos`; never use `G91`
-  for relay jogging because that would mutate modal distance state behind the
-  controller. The operator must arm the UI/API session and continuously hold the
-  gamepad deadman. Stale/Unknown/non-Idle states stop or reject motion; realtime
-  `halt` still bypasses the jog lease. Jog sessions emit best-effort `motion`
-  WebSocket events for visualization and rate-limit source `jog` entries into
-  the shared gcode log so operational visibility does not flood the ring buffer.
+  interleave with jog motion. Multiple WebSocket observers can share motion
+  events, with one movement owner. `-api-read-only` must block the jog upgrade
+  itself even though it uses GET. Relay jog answers controller status polls
+  from cache and aborts before forwarding any non-status controller frame.
+  Acquire movement only on fresh Idle or a suspended Pause. A paused lease
+  ends when Pause clears. Continuous gamepad input needs a held deadman.
+  Reject stale or unknown state and missing or non-finite motion coordinates.
+  Realtime halt bypasses the lease.
+  Default XYZ/A motion uses short `$J` deltas. Keep the `G53 G0` fallback.
+  Never send `G91` behind the controller. Track planned relative steps
+  separately from measured position until the queue settles. ACK means
+  accepted. Only a verified target can emit `target_complete`, and the UI
+  must distinguish a soft-limited endpoint from the original target.
   Browser gamepad axis/button mappings are durable UI settings; they scale and
   map normalized client input before it reaches the jog WebSocket but do not
   change the server-side jog speed limits or lease policy.
+
+## File, playback and camera invariants
+
+- Each published cache revision owns immutable bytes under a unique path.
+  Preserve job references through rename and reuse. Verify queued bytes
+  before upload and verify downloads against the reported uncompressed MD5
+  before publication. Discovery depth limits new entries. Keep checking
+  tracked descendants so shallow sweeps cannot silently drop them. Preserve
+  the previous local revision on failed PUT or failed store commit. A ranged upload starts
+  at zero and stays `local_only` until complete. Never promote a partial
+  prefix through COPY, MOVE, relay downloads, reconcile or a start command.
+  Check COPY/MOVE sources before WebDAV can remove an overwrite destination.
+- `POST /api/gcode/active/run` requires the confirmed path and MD5 plus the
+  upcoming revision ID when present. Recheck inside the serialized transaction.
+  A selected preview is only a display hint for an unidentified player.
+  Spindle recovery and the programmed-pause exception require matching
+  machine-reported playback and verified cache bytes. Never display a queued
+  replacement’s toolpath as the running revision. Recheck live playback
+  on the command lease before relying on program-derived defaults.
+- Keep one producer per camera source. HTTP and WebSocket consumers share
+  frames. A slow viewer must never stall its peers. End producers when unused,
+  respecting GoPro's short linger. Never wake the GoPro on a status poll.
+  Camera configuration, an open socket or a successful health check alone
+  cannot establish Live. Require a recent decoded frame and, when configured,
+  a positive uStreamer health result. Drop stale frames on hide or reconnect.
+  Verify manual V4L2 values before saving and allow automatic values to vary.
+- Run `node --test internal/api/web/camera*.test.mjs` for camera UI changes
+  and `go test -mod=mod -race ./internal/camera ./internal/api -run 'Camera|Stream|ActionCamLive'`
+  for camera transport changes. Keep CLI flags, tray options and README defaults
+  aligned. `TestTraySchemaMatchesProxyFlags` checks the two configuration paths.
 
 ## Engineering practices in force
 
@@ -219,7 +252,7 @@ Injection & control model (both modes — proxy alone OR with controller attache
   failure or stay silent. Treat fabricated UI/status/log text, unverified
   success, hidden retries that change behavior, and out-of-place controls as
   contract-ending defects.
-- **Race detector is the bar:** `go test -race ./...` green before declaring
+- **Race detector is the bar:** `go test -mod=mod -race ./...` green before declaring
   done (once, at the end; see Build, test, run). New concurrency must respect the arbiter's `opMu` (the shared
   `client.Conn` is not concurrency-safe).
 - **Durability matters:** the store fsyncs through rename; cache writes stage
@@ -366,6 +399,9 @@ Injection & control model (both modes — proxy alone OR with controller attache
 | `internal/relay` | transparent relay + injection mux |
 | `internal/session` | arbiter: relay vs owner mode, idle gating, opMu |
 | `internal/jog` | single-session gamepad jog lease and motion generator |
+| `internal/camera` | shared Z1 and external camera producers, health and V4L2 controls |
+| `internal/actioncam` | GoPro connection, shared live decoder and job recording policy |
+| `internal/proxyconfig` | proxy options and tray configuration schema |
 | `internal/gcodelog` | bounded in-memory gcode I/O log + subscriber fan-out |
 | `internal/store` | durable catalog + job queue (atomic JSON) |
 | `internal/synceng` | deferred-sync drain + reconcile sweep |

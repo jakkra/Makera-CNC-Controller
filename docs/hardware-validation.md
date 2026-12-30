@@ -104,12 +104,44 @@ Carvera, official controller, LAN discovery, and WebDAV clients.
 2. Disconnect the controller and wait for reconcile.
 3. Confirm the web UI reflects the out-of-band change as `remote_only` or
    removed.
-4. Modify a same-size file out of band, then wait for deep reconcile or restart
-   with enough idle time for the sweep to run.
-5. Confirm stale cached content is invalidated and the next read fetches from
-   the machine.
-6. Queue at least one upload, stop the proxy, restart it, and confirm the job
-   remains queued and eventually syncs.
+4. On firmware with console `md5sum`, modify a same-size file out of band.
+   After deep reconcile, verify the next read fetches the new contents.
+   On Z1 1.1.2, verify a known Z1 upload finishes without a post-transfer
+   `md5sum` query. The machine’s active-player digest is a separate check.
+5. Queue an upload while disconnected. Restart the proxy and confirm the job
+   remains queued and eventually syncs. Rename the synced file, wait for
+   completion, then upload different bytes to the old path. Read both files
+   and verify each contains its own revision.
+6. On the simulator, interrupt a WebDAV PUT. Verify that no partial program
+   enters Up next. Stage a first range and verify COPY and MOVE preserve the
+   destination. Send the remaining range and compare the machine file with
+   the complete input. Confirm that replacing a selection in another tab
+   invalidates an earlier start request without sending `play`.
+
+## Camera recovery
+
+Use a stationary, idle machine and a private network. Keep the camera and
+proxy logs available. Each check below still needs physical validation on
+the target installation.
+
+1. Open Overview on the kiosk and another client. Confirm both show a
+   decoded picture and advancing frames. Include the webcam HTTP feed in
+   OBS. Check for one upstream stream per source and verify that closing
+   either dashboard leaves the other viewer running.
+2. With the uStreamer status URL configured, unplug the webcam. Verify
+   **Offline** even if the streamer serves a placeholder. Repeat while on
+   Files and return to Overview. No cached health result should grant Live.
+3. Reconnect the device. Verify focus, exposure and manual values against
+   V4L2 readback. Confirm that automatic exposure can still adjust gain.
+   On a cold boot with no camera attached, verify the streamer recovers
+   after the camera is plugged in.
+4. Simulate a stalled JPEG feed with its connection open. Verify the last
+   frame is hidden after eight seconds, then restore the feed and check
+   that a new decoded image restores Live. Hide the dashboard and close
+   all viewers. Confirm the Z1 and external stream connections close.
+5. If a GoPro is enabled, verify that viewing configuration leaves it
+   asleep. Select its preview and start a manual recording. Verify the
+   fallback feed and that the preview returns after capture stops.
 
 ## Docker Validation
 

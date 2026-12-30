@@ -299,9 +299,6 @@ func (s *Server) getActionCamPreview(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(p.JPEG)
 }
 
-// liveBoundary separates the JPEG parts of the live view response.
-const liveBoundary = "sensei-gopro-frame"
-
 // getActionCamLive serves the GoPro preview as multipart MJPEG, the same
 // form as the external camera, while the camera is not recording. Errors
 // before the first frame get a JSON status; once frames flow the response
@@ -311,9 +308,10 @@ func (s *Server) getActionCamLive(w http.ResponseWriter, r *http.Request) {
 		s.writeActionCamErr(w, "live view", actioncam.ErrNotConfigured)
 		return
 	}
-	flusher, _ := w.(http.Flusher)
+	rc := http.NewResponseController(w)
 	started := false
 	err := s.actionCamLive.Watch(r.Context(), func(frame []byte) error {
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if !started {
 			started = true
 			w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+liveBoundary)
@@ -321,19 +319,7 @@ func (s *Server) getActionCamLive(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusOK)
 		}
-		if _, err := fmt.Fprintf(w, "--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", liveBoundary, len(frame)); err != nil {
-			return err
-		}
-		if _, err := w.Write(frame); err != nil {
-			return err
-		}
-		if _, err := io.WriteString(w, "\r\n"); err != nil {
-			return err
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return nil
+		return writeCameraPart(w, "image/jpeg", frame)
 	})
 	if started || r.Context().Err() != nil {
 		return

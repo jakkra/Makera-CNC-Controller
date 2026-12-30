@@ -206,3 +206,20 @@ test("an idle disarm notice reaches the status feedback", () => {
   assert.equal(state.jog.tapFeedback, "Movement disarmed after 30s without jogging.");
   assert.equal(state.jog.tapFeedbackKind, "ok");
 });
+
+test("a clamped work move reports the verified machine target and never claims the requested work coordinate", () => {
+  const notices = [];
+  const state = { jog: { sent: new Map(), targetPending: 42, targetMotionPending: 42, targetLabel: "W X 25" } };
+  const callbacks = new Proxy({ setStatusMessage: (...args) => notices.push(args) }, { get: (o,k) => o[k] ?? (() => {}) });
+  const apply = createJogEventHandler({ state, callbacks });
+  const limited = { seq: 42, target: { x: 1, y: 0, z: -5 }, limited: true };
+  apply({ type: "ack", ...limited });
+  assert.equal(state.jog.targetMotionPending, 42);
+  apply({ type: "target_complete", ...limited });
+  assert.equal(state.jog.targetMotionPending, 0);
+  assert.match(notices.at(-1)[1], /limited to machine position X 1 Y 0 Z -5/);
+  assert.doesNotMatch(JSON.stringify(notices), /25/);
+  state.jog.targetMotionPending = 43;
+  apply({ type: "target_complete", seq: 43, target: { x: 25 } });
+  assert.equal(notices.at(-1)[1], "Reached W X 25.");
+});

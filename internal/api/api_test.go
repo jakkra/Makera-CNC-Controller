@@ -122,7 +122,8 @@ func TestReadOnlyObserverModeRejectsMutationsAndKeepsStatusAvailable(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(NewWithOptions(svc, Options{ReadOnly: true}).Handler())
+	defer svc.Close()
+	srv := httptest.NewServer(NewWithOptions(svc, Options{ReadOnly: true, Jog: jog.New(arb, jog.DefaultConfig())}).Handler())
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/api/capabilities")
@@ -147,6 +148,20 @@ func TestReadOnlyObserverModeRejectsMutationsAndKeepsStatusAvailable(t *testing.
 	defer mutating.Body.Close()
 	if mutating.StatusCode != http.StatusForbidden {
 		t.Fatalf("mutation status = %d, want %d", mutating.StatusCode, http.StatusForbidden)
+	}
+
+	jogResponse := get(t, srv.URL+"/api/jog/capabilities")
+	defer jogResponse.Body.Close()
+	var motion jog.Capabilities
+	if err := json.NewDecoder(jogResponse.Body).Decode(&motion); err != nil || motion.Enabled || motion.Availability.Available || motion.Availability.Reason != jog.CodeDisabled {
+		t.Fatalf("observer jog capabilities = %+v, err=%v", motion, err)
+	}
+	socket, upgrade, err := websocket.Dial(t.Context(), wsURL(srv.URL), nil)
+	if socket != nil {
+		socket.CloseNow()
+	}
+	if err == nil || upgrade == nil || upgrade.StatusCode != http.StatusForbidden {
+		t.Fatalf("observer jog upgrade = %v, err=%v", upgrade, err)
 	}
 
 	status, err := http.Get(srv.URL + "/api/machine")
@@ -2972,8 +2987,31 @@ func TestActiveGcodeEndpoints(t *testing.T) {
 	}
 	m.PutFile("/sd/gcodes/my part.nc", []byte("G1 X1\n"))
 
-	req, _ := http.NewRequest("POST", srv.URL+"/api/gcode/active/run", nil)
-	runResp := do(t, req)
+	runURL := srv.URL + "/api/gcode/active/run"
+	revision := service.UpcomingAction{Path: active.Path, MD5: active.Entry.MD5, ID: active.Entry.Upcoming.ID}
+	for _, stale := range []service.UpcomingAction{
+		{},
+		{Path: revision.Path, MD5: md5Hex([]byte("previous revision")), ID: revision.ID},
+		{Path: revision.Path, MD5: revision.MD5, ID: revision.ID + 1},
+	} {
+		response := postJSON(t, runURL, stale)
+		response.Body.Close()
+		if response.StatusCode != http.StatusBadRequest && response.StatusCode != http.StatusConflict {
+			t.Fatalf("invalid confirmation accepted: %d", response.StatusCode)
+		}
+	}
+	if err := st.SetActiveGcodePath("/sd/gcodes/other.nc"); err != nil {
+		t.Fatal(err)
+	}
+	changed := postJSON(t, runURL, revision)
+	changed.Body.Close()
+	if changed.StatusCode != http.StatusConflict || len(m.Gcodes()) != 0 {
+		t.Fatalf("selection changed: status=%d commands=%v", changed.StatusCode, m.Gcodes())
+	}
+	if err := st.SetActiveGcodePath(active.Path); err != nil {
+		t.Fatal(err)
+	}
+	runResp := postJSON(t, runURL, revision)
 	defer runResp.Body.Close()
 	if runResp.StatusCode != http.StatusAccepted {
 		b, _ := io.ReadAll(runResp.Body)

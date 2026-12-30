@@ -240,6 +240,7 @@ type Event struct {
 	Motion       *MotionEvent       `json:"motion,omitempty"`
 	Position     *PositionEvent     `json:"position,omitempty"`
 	Target       machine.AxisValues `json:"target,omitempty"`
+	Limited      bool               `json:"limited,omitempty"`
 	LatencyMs    int64              `json:"latency_ms,omitempty"`
 }
 
@@ -329,6 +330,7 @@ type plannedSegment struct {
 }
 
 type pendingTarget struct {
+	limited      bool
 	seq          int64
 	target       machine.AxisValues
 	motionDoneAt time.Time
@@ -1017,7 +1019,7 @@ func (s *Session) handleStep(seq int64, axis string, distance, feed float64) {
 		return
 	}
 	queuedLead := queueLead(now, queuedUntil)
-	if (len(st.MPos) == 0 || now.Sub(lastStatusAt) > activeStatusMaxAge(s.mgr.cfg)) && queuedLead == 0 {
+	if !hasXYZ(st.MPos) || now.Sub(lastStatusAt) > activeStatusMaxAge(s.mgr.cfg) {
 		if statusInFlight {
 			s.emit(Event{Type: "error", Seq: seq, Code: CodeStatusWaiting, Message: "Waiting for fresh machine status before step jog."})
 			return
@@ -1026,7 +1028,9 @@ func (s *Session) handleStep(seq int64, axis string, distance, feed float64) {
 		s.requestStatus()
 		return
 	}
-	if planned == nil || (queuedLead == 0 && statusObservedAfterQueue(lastStatusAt, queuedUntil) && (!s.pausedJob.Load() || s.queueSettled(st, planned))) {
+	// A step appends to the firmware's queue. Even after the estimated end,
+	// a Run sample is an intermediate position, not the next step's origin.
+	if queuedLead == 0 && statusObservedAfterQueue(lastStatusAt, queuedUntil) && s.queueSettled(st, planned) {
 		planned = copyAxes(st.MPos)
 	}
 	if planned == nil {
@@ -1249,7 +1253,7 @@ func (s *Session) handleTarget(seq int64, targetAxes machine.AxisValues, feedMMM
 		s.requestStatus()
 		return
 	}
-	if (len(st.MPos) == 0 || now.Sub(lastStatusAt) > activeStatusMaxAge(cfg)) && queuedLead == 0 {
+	if !hasXYZ(st.MPos) || now.Sub(lastStatusAt) > activeStatusMaxAge(cfg) {
 		if statusInFlight {
 			s.emit(Event{Type: "error", Seq: seq, Code: CodeStatusWaiting, Message: "Waiting for fresh machine status before tap move."})
 			return
@@ -1258,13 +1262,11 @@ func (s *Session) handleTarget(seq int64, targetAxes machine.AxisValues, feedMMM
 		s.requestStatus()
 		return
 	}
-	if planned == nil || (queuedLead == 0 && statusObservedAfterQueue(lastStatusAt, queuedUntil) && (!s.pausedJob.Load() || s.queueSettled(st, planned))) {
-		planned = copyAxes(st.MPos)
-	}
-	if planned == nil {
-		s.emit(Event{Type: "error", Seq: seq, Code: CodeStaleStatus, Message: "machine position is unavailable"})
+	if !s.queueSettled(st, planned) {
+		s.emit(Event{Type: "error", Seq: seq, Code: CodeBusy, Message: "wait for queued jog motion to finish before selecting a tap target"})
 		return
 	}
+	planned = copyAxes(st.MPos)
 	for axis := range targetAxes {
 		if _, ok := planned[axis]; !ok {
 			s.emit(Event{Type: "error", Seq: seq, Code: CodeStaleStatus, Message: "machine " + strings.ToUpper(axis) + " position is unavailable"})
@@ -1291,14 +1293,16 @@ func (s *Session) handleTarget(seq int64, targetAxes machine.AxisValues, feedMMM
 	}
 	limits := s.mgr.softLimits()
 	finalTarget = clampJogTarget(planned, finalTarget, limits)
-	for axis := range effectiveTargetAxes {
+	limited := false
+	for axis, requested := range effectiveTargetAxes {
+		limited = limited || requested != finalTarget[axis]
 		effectiveTargetAxes[axis] = finalTarget[axis]
 	}
 	fullDelta := axesDelta(planned, finalTarget)
 	if fullDelta.X == 0 && fullDelta.Y == 0 && fullDelta.Z == 0 {
 		s.emitMotionEstimate(now, st, finalTarget, fullDelta, "", queuedLead)
-		s.emit(Event{Type: "ack", Seq: seq, Target: finalTarget})
-		s.emit(Event{Type: "target_complete", Seq: seq, Target: finalTarget})
+		s.emit(Event{Type: "ack", Seq: seq, Target: finalTarget, Limited: limited})
+		s.emit(Event{Type: "target_complete", Seq: seq, Target: finalTarget, Limited: limited})
 		return
 	}
 	hasXYMove := fullDelta.X != 0 || fullDelta.Y != 0
@@ -1387,6 +1391,7 @@ func (s *Session) handleTarget(seq int64, targetAxes machine.AxisValues, feedMMM
 	s.emitMotionEstimate(now, st, target, delta, lastCmd, queuedLead)
 	s.mu.Lock()
 	s.targetPending = &pendingTarget{
+		limited:      limited,
 		seq:          seq,
 		target:       copyAxes(target),
 		motionDoneAt: queuedUntil,
@@ -1394,7 +1399,7 @@ func (s *Session) handleTarget(seq int64, targetAxes machine.AxisValues, feedMMM
 	}
 	s.haveInput = false
 	s.mu.Unlock()
-	s.emit(Event{Type: "ack", Seq: seq, Target: target})
+	s.emit(Event{Type: "ack", Seq: seq, Target: target, Limited: limited})
 	s.requestStatus()
 }
 
@@ -1699,11 +1704,10 @@ func (s *Session) applyStatusPayload(payload string) error {
 	var notReached *pendingTarget
 	if pending := s.targetPending; pending != nil {
 		switch {
-		case (!s.pausedJob.Load() && targetReached(st.MPos, pending.target)) ||
-			(s.pausedJob.Load() && pausedTargetReached(st.MPos, pending.target)):
+		case s.queueSettled(st, pending.target) && targetReached(st.MPos, pending.target):
 			completed = copyPendingTarget(pending)
 			s.targetPending = nil
-		case !now.Before(pending.verifyAfter) && st.State == machine.Idle:
+		case !now.Before(pending.verifyAfter) && st.State == machine.Idle && hasXYZ(st.MPos):
 			notReached = copyPendingTarget(pending)
 			s.targetPending = nil
 		}
@@ -1734,7 +1738,7 @@ func (s *Session) applyStatusPayload(payload string) error {
 	}
 	s.mgr.broadcastEvent(Event{Type: "status", Status: statusEvent(st, age, revisions)})
 	if completed != nil {
-		s.emit(Event{Type: "target_complete", Seq: completed.seq, Target: completed.target})
+		s.emit(Event{Type: "target_complete", Seq: completed.seq, Target: completed.target, Limited: completed.limited})
 	}
 	if notReached != nil {
 		s.emit(Event{
@@ -1783,7 +1787,7 @@ func (s *Session) motionTick() {
 	if targetPending != nil {
 		if !now.Before(targetPending.verifyAfter) {
 			statusAfterMotion := !lastStatusAt.Before(targetPending.motionDoneAt)
-			statusFresh := !lastStatusAt.IsZero() && now.Sub(lastStatusAt) <= activeStatusMaxAge(s.mgr.cfg)
+			statusFresh := hasXYZ(st.MPos) && !lastStatusAt.IsZero() && now.Sub(lastStatusAt) <= activeStatusMaxAge(s.mgr.cfg)
 			if statusAfterMotion && statusFresh && st.State == machine.Idle {
 				if s.clearPendingTarget(targetPending.seq) {
 					s.emit(Event{
@@ -2130,12 +2134,16 @@ func validSoftLimitRange(min, max float64) bool {
 }
 
 func targetReached(position, target machine.AxisValues) bool {
+	return atTarget(position, target, targetPositionToleranceMM)
+}
+
+func atTarget(position, target machine.AxisValues, tolerance float64) bool {
 	if len(position) == 0 || len(target) == 0 {
 		return false
 	}
 	for axis, wanted := range target {
 		actual, ok := position[axis]
-		if !ok || math.Abs(actual-wanted) > targetPositionToleranceMM {
+		if !ok || math.IsNaN(actual) || math.IsInf(actual, 0) || math.Abs(actual-wanted) > tolerance {
 			return false
 		}
 	}
@@ -2156,6 +2164,7 @@ func copyPendingTarget(in *pendingTarget) *pendingTarget {
 		return nil
 	}
 	return &pendingTarget{
+		limited:      in.limited,
 		seq:          in.seq,
 		target:       copyAxes(in.target),
 		motionDoneAt: in.motionDoneAt,
@@ -2483,19 +2492,13 @@ func (s *Session) canContinueJog(st machine.State) bool {
 }
 
 func pausedTargetReached(position, target machine.AxisValues) bool {
-	if len(position) == 0 || len(target) == 0 {
-		return false
-	}
-	for axis, wanted := range target {
-		actual, ok := position[axis]
-		if !ok || math.IsNaN(actual) || math.IsInf(actual, 0) || math.Abs(actual-wanted) > 0.001 {
-			return false
-		}
-	}
-	return true
+	return atTarget(position, target, 0.001)
 }
 
 func (s *Session) queueSettled(st machine.Status, planned machine.AxisValues) bool {
+	if !hasXYZ(st.MPos) {
+		return false
+	}
 	if s.pausedJob.Load() {
 		return st.State == machine.Pause && pausedTargetReached(st.MPos, planned)
 	}

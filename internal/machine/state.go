@@ -3,6 +3,7 @@
 package machine
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -286,7 +287,9 @@ func storeField(fields map[string]string, key, val string) {
 
 func parseAxes(s string) AxisValues {
 	vals := parseNumberList(s)
-	if len(vals) == 0 {
+	// All supported machines report XYZ together. A truncated position
+	// cannot establish a reference for motion or setting the work origin.
+	if len(vals) < 3 {
 		return nil
 	}
 	names := []string{"x", "y", "z", "a", "b", "c"}
@@ -465,11 +468,9 @@ func parseNumberList(s string) []float64 {
 	out := make([]float64, 0, len(parts))
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
+		// Slots are positional: skipping an empty Y would turn Z into Y.
 		v, err := strconv.ParseFloat(part, 64)
-		if err != nil {
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			return nil
 		}
 		out = append(out, v)

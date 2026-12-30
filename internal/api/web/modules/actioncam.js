@@ -77,7 +77,7 @@ function modePhrase(mode, interval) {
 export function actionCamPolicySummary(policy) {
   if (!policy) return "-";
   if (!policy.enabled) return "Off: file jobs are not recorded. You can still record by hand above.";
-  let text = `When a file job starts, Sensei records ${modePhrase(policy.mode, policy.interval_seconds)} until it ends.`;
+  let text = `When a file job starts, Sensei records ${modePhrase(policy.mode, policy.interval_seconds)}${policy.keep_capture_after_job ? "" : " until it ends"}.`;
   const moments = [
     policy.clip_at_start && "the start",
     policy.clip_at_tool_change && "each tool change",
@@ -88,6 +88,7 @@ export function actionCamPolicySummary(policy) {
     text += ` It adds ${policy.clip_seconds} s real-time clips at ${list} (only with at least ${policy.min_clip_battery_percent}% battery).`;
   }
   if (policy.stop_on_hold) text += " Recording pauses while the job is held.";
+  if (policy.keep_capture_after_job) text += " Capture continues after the job ends.";
   return text;
 }
 
@@ -173,7 +174,7 @@ export function actionCamReadout(data) {
     out.mode = cam.mode ? actionCamModeLabel(cam.mode) + (interval ? ` · ${actionCamIntervalLabel(interval)}` : "") : "Other mode";
     out.recordingActive = !!cam.recording;
     const policy = data?.automation?.policy;
-    const lowForClips = policy?.enabled && policy.clip_seconds > 0 && cam.battery_percent < policy.min_clip_battery_percent;
+    const lowForClips = policy?.enabled && policy.mode !== "video" && policy.clip_seconds > 0 && cam.battery_percent < policy.min_clip_battery_percent;
     out.battery = `${cam.battery_percent}%${cam.hot ? " · hot" : ""}${lowForClips ? " · too low for clips" : ""}`;
     const gb = (Number(cam.remaining_space_mb) || 0) / 1000;
     out.storage = `${gb.toFixed(1)} GB free · ${fmtDuration(cam.remaining_video_seconds)} video`;
@@ -216,7 +217,7 @@ export function actionCamNow(data) {
   if (cam.recording) {
     const manualDuringJob = auto.phase === "manual" && auto.job_active;
     const who = auto.phase === "manual" ? "Recording (started by hand)"
-      : (auto.job_active && (auto.phase === "timelapse" || auto.phase === "clip")) ? "Recording the job" : "Recording";
+      : (auto.job_active && ["timelapse", "video", "clip"].includes(auto.phase)) ? "Recording the job" : "Recording";
     const what = auto.phase === "clip" ? "real-time clip" : actionCamModeLabel(cam.mode).toLowerCase();
     const interval = cameraInterval(cam) || 1;
     let detail = `Running for ${fmtDuration(cam.recording_seconds)} of real time`;

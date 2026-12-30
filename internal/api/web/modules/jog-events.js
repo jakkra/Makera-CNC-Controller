@@ -168,8 +168,8 @@ export function createJogEventHandler({ state, documentRef, performanceRef, call
       if (ev.seq && (ev.seq === state.jog.targetPending || ev.seq === state.jog.targetMotionPending)) {
         state.jog.targetPending = 0;
         state.jog.target = ev.target || state.jog.target;
-        state.jog.tapFeedback = "Moving to " + state.jog.targetLabel + "...";
-        state.jog.tapFeedbackKind = "";
+        state.jog.tapFeedback = "";
+        setStatusMessage("tap-move", ev.limited ? "Moving to the machine travel limit…" : "Moving to " + state.jog.targetLabel + "…", "info", { force: true });
       }
       if (ev.seq && ev.seq === state.jog.zStepPending) {
         state.jog.zStepPending = 0;
@@ -212,8 +212,14 @@ export function createJogEventHandler({ state, documentRef, performanceRef, call
         state.jog.target = ev.target || state.jog.target;
         completeWorkCoordinateMove(ev.seq);
         clearFieldProbeMove(ev.seq);
-        state.jog.tapFeedback = "Reached " + state.jog.targetLabel + ".";
-        state.jog.tapFeedbackKind = "ok";
+        state.jog.tapFeedback = "";
+        if (ev.limited) {
+          const position = ["x", "y", "z"].filter(axis => Number.isFinite(ev.target?.[axis]))
+            .map(axis => axis.toUpperCase() + " " + ev.target[axis]).join(" ");
+          setStatusMessage("tap-move", "Move limited to machine position " + position + ".", "error", { force: true });
+        } else {
+          setStatusMessage("tap-move", "Reached " + state.jog.targetLabel + ".", "ok", { force: true });
+        }
       }
     } else if (ev.type === "error") {
       if (ev.code === "status_waiting" && !ev.seq) {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -572,11 +573,27 @@ func TestTransientUploadFailureKeepsEntryPendingUntilAttemptsExhausted(t *testin
 }
 
 func TestPostUploadMD5TimeoutDoesNotHoldQueueForOperationTimeout(t *testing.T) {
+	testPostUploadMD5(t, false)
+}
+
+func TestZ1PostUploadSkipsUnsupportedMD5(t *testing.T) {
+	testPostUploadMD5(t, true)
+}
+
+func testPostUploadMD5(t *testing.T, z1 bool) {
+	t.Helper()
 	clientSide, serverSide := net.Pipe()
 	defer clientSide.Close()
 	defer serverSide.Close()
 
 	st, _ := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if z1 {
+		ui := st.UISettings()
+		ui.Machine.Learned.Identity.Model = "Z1"
+		if _, err := st.SetUISettings(ui); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tr := machine.NewTracker()
 	tr.Observe(machine.Idle)
 	arb := session.New(session.Config{
@@ -642,6 +659,15 @@ func TestPostUploadMD5TimeoutDoesNotHoldQueueForOperationTimeout(t *testing.T) {
 			serverErr <- err
 			return
 		}
+		if z1 {
+			f, err := readScriptFrame(serverSide, &scan)
+			if !errors.Is(err, io.EOF) {
+				serverErr <- fmt.Errorf("unexpected post-upload frame for Z1: %q, err=%v", f.Data, err)
+				return
+			}
+			serverErr <- nil
+			return
+		}
 		f, err := expect(protocol.CmdCtrlMulti)
 		if err != nil {
 			serverErr <- err
@@ -659,6 +685,7 @@ func TestPostUploadMD5TimeoutDoesNotHoldQueueForOperationTimeout(t *testing.T) {
 	eng.drain()
 	elapsed := time.Since(start)
 	close(done)
+	clientSide.Close()
 	if err := <-serverErr; err != nil {
 		t.Fatal(err)
 	}

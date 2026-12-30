@@ -8,15 +8,19 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/uwin/cnc-proxy/internal/actioncam"
 )
 
 func TestActionCamLiveServesMJPEGAndPausesWhileRecording(t *testing.T) {
 	_, m, auto := newActionCam(t)
+	var starts atomic.Int32
 	decoder := func(ctx context.Context, port int) (io.ReadCloser, error) {
+		starts.Add(1)
 		r, w := io.Pipe()
 		go func() {
 			for i := 0; ; i++ {
@@ -46,16 +50,18 @@ func TestActionCamLiveServesMJPEGAndPausesWhileRecording(t *testing.T) {
 		GoPro    struct {
 			Configured bool   `json:"configured"`
 			StreamURL  string `json:"stream_url"`
+			FramesURL  string `json:"frames_url"`
 			Recording  bool   `json:"recording"`
 		} `json:"gopro"`
 	}
 	err = json.NewDecoder(resp.Body).Decode(&cams)
 	resp.Body.Close()
-	if err != nil || !cams.GoPro.Configured || cams.GoPro.StreamURL != "/api/actioncam/live" || cams.GoPro.Recording {
+	if err != nil || !cams.GoPro.Configured || cams.GoPro.StreamURL != "/api/actioncam/live" || cams.GoPro.FramesURL != "/api/actioncam/live/ws" || cams.GoPro.Recording {
 		t.Fatalf("cameras: %+v %v", cams, err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/actioncam/live", nil)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
@@ -73,6 +79,13 @@ func TestActionCamLiveServesMJPEGAndPausesWhileRecording(t *testing.T) {
 	if part.Header.Get("Content-Type") != "image/jpeg" || len(body) < 4 || string(body[:2]) != "\xff\xd8" {
 		t.Fatalf("part %v %q", part.Header, body)
 	}
+	// The dashboard and an HTTP viewer must share the same decoder.
+	ws := cameraViewer(t, srv, cams.GoPro.FramesURL)
+	typ, frame, err := ws.Read(ctx)
+	if err != nil || typ != websocket.MessageBinary || len(frame) < 4 || string(frame[:2]) != "\xff\xd8" || starts.Load() != 1 {
+		t.Fatalf("dashboard frame %q (%v), decoder starts %d, err %v", frame, typ, starts.Load(), err)
+	}
+	ws.CloseNow()
 	cancel()
 	resp.Body.Close()
 

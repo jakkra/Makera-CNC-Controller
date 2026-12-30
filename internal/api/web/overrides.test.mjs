@@ -1,8 +1,39 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clampOverride, overrideRowModel } from "./modules/overrides.js";
+import { clampOverride, mountOverrides, overrideRowModel } from "./modules/overrides.js";
 
 const machine = { state: "Run", connected: true, feed: { override: 120 }, spindle: { override: 100 } };
+
+test("a spindle preset still targets the spindle when released after 30 seconds", async () => {
+  const events = {};
+  const row = { dataset: {}, setAttribute() {}, querySelectorAll: () => [] };
+  const root = {
+    querySelector: (selector) => selector === ".override-row" ? row : null,
+    addEventListener(name, fn) { events[name] = fn; },
+  };
+  const requests = [];
+  const timers = [];
+  const original = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, delay) => timers.push({ fn, delay });
+  try {
+    mountOverrides({
+      document: { getElementById: () => root }, getMachine: () => machine,
+      request: async (url, options) => {
+        requests.push([url, JSON.parse(options.body)]);
+        return { json: async () => ({ verified: true }) };
+      },
+    });
+    const target = (dataset) => ({ dataset, closest() { return this; } });
+    events.click({ target: target({ overrideKind: "spindle" }) });
+    const preset = { target: target({ overrideSet: "200" }) };
+    events.pointerdown?.(preset);
+    for (const { fn, delay } of timers) if (delay <= 30000) fn();
+    await events.click(preset);
+    assert.deepEqual(requests, [["/api/spindle-override", { percent: 200 }]]);
+  } finally {
+    globalThis.setTimeout = original;
+  }
+});
 
 test("override rows show the reported value and mark the matching preset", () => {
   const feed = overrideRowModel("feed", machine);

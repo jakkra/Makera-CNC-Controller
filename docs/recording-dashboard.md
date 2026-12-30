@@ -1,9 +1,10 @@
 # Recording dashboard
 
-The Dashboard tab is a read-only status surface designed to work both in the
-normal proxy UI and as an OBS Browser Source. Its layouts are saved by the
-proxy, not by one browser, so the same named layout can be opened from another
-computer or recording setup.
+The dashboard works in the normal controller UI and as an OBS Browser Source.
+The proxy saves named layouts so another computer can open the same view.
+The normal dashboard includes machine controls. Embed mode only changes the
+presentation. Use `-api-read-only` for an observer API and keep the independent
+WebDAV listener restricted to trusted clients.
 
 ## Saved layouts and URLs
 
@@ -43,6 +44,44 @@ exists, the configured default layout is used.
 When API authentication is enabled, the Browser Source must authenticate like
 any other browser client. Do not place credentials in a URL or expose an
 unauthenticated proxy beyond loopback or a trusted network.
+
+## Camera sources
+
+Each viewer connects to the proxy. The kiosk, another browser and OBS share a
+camera session when they request the same feed. The proxy drops intermediate
+frames for a slow viewer. Use the existing API authentication on every route.
+A reverse proxy needs to forward WebSocket upgrades and stream HTTP responses
+without buffering them.
+
+| Source | Dashboard WebSocket | Direct HTTP viewer |
+|---|---|---|
+| Built-in Z1 | `/api/camera/builtin/ws` | Use the dashboard |
+| External webcam | `/api/camera/external/ws` | `/api/camera/external` |
+| GoPro preview | `/api/actioncam/live/ws` | `/api/actioncam/live` |
+
+`GET /api/cameras` reports configuration and optional webcam health. The
+Z1 uses `stream_url` for its socket. External and GoPro sources expose
+`frames_url` for the dashboard and preserve `stream_url` for HTTP. A
+multipart webcam response supplies a continuous stream. A still returns one
+image to HTTP clients and is polled every 1.5 seconds for dashboard viewers.
+Direct HTTP clients need their own signal checks and reconnect handling.
+
+A green **Live** badge requires a decoded frame. The age beside it measures
+time since the browser received that frame. After eight seconds without a
+fresh picture, the dashboard hides the old frame and reconnects. With
+[uStreamer health configured](../ops/systemd/README.md), missing video
+shows **Offline** even when a placeholder image is available. If the health
+check fails, a previously verified feed can remain visible as **Unknown**.
+A positive health result needs a fresh frame before **Live** returns.
+Snapshot and focus actions require a live feed. Frame age measures delivery
+and cannot detect a camera repeatedly sending the same picture.
+
+Select GoPro to open its preview. A GoPro in use for capture temporarily
+yields the main view to an available webcam or Z1. When capture finishes,
+a selected GoPro can return to preview. Continuous video ignores saved
+time-lapse clip preferences. Manual takeover lasts until control is handed
+back or the job ends. A recording kept after the job remains under operator
+control.
 
 ## Live data and large G-code files
 

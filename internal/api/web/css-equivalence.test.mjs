@@ -17,8 +17,8 @@ const aggregateCSS = readFileSync(join(webDir, "styles", "app.css"), "utf8").rep
 
 test("external stylesheet preserves the extracted inline CSS bytes", () => {
   const digest = createHash("sha256").update(css).digest("hex");
-  assert.equal(Buffer.byteLength(css), 205234);
-  assert.equal(digest, "adb7799e7c61b6040bc152da2aaf340d9b4ab4e91541789b3180ebbfecc01bec");
+  assert.equal(Buffer.byteLength(css), 205295);
+  assert.equal(digest, "174eda949ee1fa2ce0f8cbb74537e731d0767a491961f4be71f373eedb3e3d03");
   assert.equal(aggregateCSS, css, "styles/app.css must stay synchronized with the split stylesheets");
   assert.doesNotMatch(html, /<style(?:\s[^>]*)?>/i);
   for (const name of cssFiles) {

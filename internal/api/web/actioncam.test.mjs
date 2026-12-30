@@ -403,3 +403,15 @@ test("while recording only Stop is offered, and Start comes back after", async (
   assert.equal(h.els["actioncam-start"].hidden, false);
   assert.equal(h.els["actioncam-stop"].hidden, true);
 });
+
+test("continuous video is a job recording without clip warnings", () => {
+  const continuous = { ...policy, mode: "video", keep_capture_after_job: true };
+  const data = camState({
+    camera: { camera: { mode: "video", recording: true, battery_percent: 5 } },
+    automation: { job_active: true, phase: "video", policy: continuous },
+  });
+  assert.equal(actionCamReadout(data).battery, "5%");
+  assert.match(actionCamNow(data).headline, /Recording the job/);
+  assert.doesNotMatch(actionCamPolicySummary(continuous), /clips|until it ends/);
+  assert.match(actionCamPolicySummary(continuous), /continues after/);
+});

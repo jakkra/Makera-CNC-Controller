@@ -34,13 +34,15 @@ type ImageStatus struct {
 	ExposureMax int `json:"exposure_max"`
 }
 
+type storedFocus struct {
+	Autofocus bool `json:"autofocus"`
+	Absolute  int  `json:"absolute"`
+}
+
 // storedCameraSettings is the file kept between proxy restarts.
 type storedCameraSettings struct {
 	Image *ImageSettings `json:"image,omitempty"`
-	Focus *struct {
-		Autofocus bool `json:"autofocus"`
-		Absolute  int  `json:"absolute"`
-	} `json:"focus,omitempty"`
+	Focus *storedFocus   `json:"focus,omitempty"`
 }
 
 const (
@@ -103,10 +105,10 @@ func (m *Manager) Image(ctx context.Context) (ImageStatus, error) {
 	}
 	m.focusMu.Lock()
 	defer m.focusMu.Unlock()
-	return m.readImageLocked(ctx)
+	return m.readImageLocked(ctx, nil)
 }
 
-func (m *Manager) readImageLocked(ctx context.Context) (ImageStatus, error) {
+func (m *Manager) readImageLocked(ctx context.Context, expected []string) (ImageStatus, error) {
 	output, err := m.runV4L2(ctx, "--get-ctrl=auto_exposure,exposure_time_absolute,gain,brightness,power_line_frequency,exposure_dynamic_framerate")
 	if err != nil {
 		return ImageStatus{}, fmt.Errorf("read camera exposure: %w", err)
@@ -115,6 +117,14 @@ func (m *Manager) readImageLocked(ctx context.Context) (ImageStatus, error) {
 	for _, name := range []string{"auto_exposure", "exposure_time_absolute", "gain", "brightness", "power_line_frequency", "exposure_dynamic_framerate"} {
 		if _, ok := v[name]; !ok {
 			return ImageStatus{}, fmt.Errorf("camera did not report %s", name)
+		}
+	}
+	// Check only controls written in this mode. Automatic exposure changes
+	// gain and exposure time independently of the operator.
+	for _, assignment := range expected {
+		name, want, _ := strings.Cut(assignment, "=")
+		if strconv.Itoa(v[name]) != want {
+			return ImageStatus{}, fmt.Errorf("camera reported %s %d, requested %s", name, v[name], want)
 		}
 	}
 	return ImageStatus{
@@ -136,80 +146,104 @@ func (m *Manager) SetImage(ctx context.Context, s ImageSettings) (ImageStatus, e
 	if m == nil || m.externalDevice == "" {
 		return ImageStatus{}, ErrFocusUnavailable
 	}
+	m.focusMu.Lock()
+	defer m.focusMu.Unlock()
+	observed, err := m.applyImageLocked(ctx, s)
+	if err != nil {
+		return ImageStatus{}, err
+	}
+	if err := m.updateStoredLocked(func(stored *storedCameraSettings) { stored.Image = &s }); err != nil {
+		return observed, fmt.Errorf("save camera exposure: %w", err)
+	}
+	return observed, nil
+}
+
+func (m *Manager) applyImageLocked(ctx context.Context, s ImageSettings) (ImageStatus, error) {
 	if err := s.validate(); err != nil {
 		return ImageStatus{}, err
 	}
-	m.focusMu.Lock()
-	defer m.focusMu.Unlock()
-	if err := m.applyImageLocked(ctx, s); err != nil {
-		return ImageStatus{}, err
-	}
-	m.updateStoredLocked(func(stored *storedCameraSettings) { stored.Image = &s })
-	return m.readImageLocked(ctx)
-}
-
-func (m *Manager) applyImageLocked(ctx context.Context, s ImageSettings) error {
-	for _, control := range s.controls() {
+	controls := s.controls()
+	for _, control := range controls {
 		if _, err := m.runV4L2(ctx, "--set-ctrl="+control); err != nil {
-			return fmt.Errorf("set camera %s: %w", strings.SplitN(control, "=", 2)[0], err)
+			return ImageStatus{}, fmt.Errorf("set camera %s: %w", strings.SplitN(control, "=", 2)[0], err)
 		}
 	}
-	return nil
+	return m.readImageLocked(ctx, controls)
 }
 
-func (m *Manager) loadStoredLocked() storedCameraSettings {
+func (m *Manager) loadStoredLocked() (storedCameraSettings, error) {
 	var stored storedCameraSettings
-	if m.settingsPath == "" {
-		return stored
-	}
 	data, err := os.ReadFile(m.settingsPath)
-	if err == nil {
-		_ = json.Unmarshal(data, &stored)
+	if errors.Is(err, os.ErrNotExist) {
+		return stored, nil
 	}
-	return stored
+	if err != nil {
+		return stored, err
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return stored, fmt.Errorf("read saved camera settings: %w", err)
+	}
+	return stored, nil
 }
 
-func (m *Manager) updateStoredLocked(change func(*storedCameraSettings)) {
+func (m *Manager) updateStoredLocked(change func(*storedCameraSettings)) error {
 	if m.settingsPath == "" {
-		return
+		return nil
 	}
-	stored := m.loadStoredLocked()
+	stored, err := m.loadStoredLocked()
+	if err != nil {
+		return err
+	}
 	change(&stored)
 	data, err := json.MarshalIndent(stored, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(m.settingsPath), 0o755); err != nil {
-		log.Printf("camera: save settings: %v", err)
-		return
+	dir := filepath.Dir(m.settingsPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
-	tmp := m.settingsPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err == nil {
-		err = os.Rename(tmp, m.settingsPath)
-		if err != nil {
-			log.Printf("camera: save settings: %v", err)
-		}
-	} else {
-		log.Printf("camera: save settings: %v", err)
+	tmp, err := os.CreateTemp(dir, ".camera-settings-*.tmp")
+	if err != nil {
+		return err
 	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), m.settingsPath); err != nil {
+		return err
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.Sync()
 }
 
-// applyStored writes the saved focus and image settings to the camera.
+// Restore each group independently, verifying the same controls as a manual edit.
 func (m *Manager) applyStored(ctx context.Context) error {
 	m.focusMu.Lock()
 	defer m.focusMu.Unlock()
-	stored := m.loadStoredLocked()
+	stored, err := m.loadStoredLocked()
+	if err != nil {
+		return err
+	}
+	var imageErr, focusErr error
 	if stored.Image != nil {
-		if err := m.applyImageLocked(ctx, *stored.Image); err != nil {
-			return err
-		}
+		_, imageErr = m.applyImageLocked(ctx, *stored.Image)
 	}
 	if stored.Focus != nil {
-		if err := m.applyFocusLocked(ctx, stored.Focus.Autofocus, stored.Focus.Absolute); err != nil {
-			return err
-		}
+		_, focusErr = m.applyFocusLocked(ctx, *stored.Focus)
 	}
-	return nil
+	return errors.Join(imageErr, focusErr)
 }
 
 // WatchExternalDevice applies the saved settings whenever the external camera
@@ -233,8 +267,6 @@ func (m *Manager) WatchExternalDevice(ctx context.Context, interval time.Duratio
 			applyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			if err := m.applyStored(applyCtx); err != nil {
 				log.Printf("camera: apply saved settings: %v", err)
-			} else {
-				log.Printf("camera: applied saved settings to %s", target)
 			}
 			cancel()
 		}

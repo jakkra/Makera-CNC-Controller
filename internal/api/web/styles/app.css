@@ -1492,8 +1492,8 @@
   .dashboard-camera-empty small { max-width: 38ch; font-size: 11px; line-height: 1.45; }
   .dashboard-camera-icon { width: 48px; height: 48px; display: grid; place-items: center; color: #66808d; border: 1px solid #42535c; border-radius: 50%; font-size: 22px; }
   .dashboard-camera-label { position: absolute; z-index: 4; left: 12px; bottom: 10px; display: flex; gap: 8px; align-items: center; padding: 5px 8px; color: #dce7eb; background: rgba(5,9,11,.78); border: 1px solid rgba(98,119,129,.55); border-radius: 5px; font-size: 10px; backdrop-filter: blur(8px); }
-  .dashboard-camera-label b { color: #8f9ca3; font-weight: 650; }
-  .dashboard-camera.is-live .dashboard-camera-empty { display: none; }
+  .dashboard-camera-label b { white-space: nowrap; font-variant-numeric: tabular-nums; color: #8f9ca3; font-weight: 650; }
+  .dashboard-camera.has-picture .dashboard-camera-empty { display: none; }
   .dashboard-camera.is-live .dashboard-camera-label b { color: #55dc81; }
   .dashboard-camera.is-error .dashboard-camera-label b { color: #ff8181; }
   .dashboard-toolpath-fallback { position: absolute; z-index: 2; right: 16px; bottom: 16px; width: min(34%,310px); height: auto; aspect-ratio: 16/10; min-height: 0; border-color: #586872; border-radius: 7px; background: #10181d; box-shadow: 0 14px 34px rgba(0,0,0,.5); }

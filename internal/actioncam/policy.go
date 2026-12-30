@@ -64,6 +64,11 @@ func DefaultPolicy() PolicyConfig {
 	}
 }
 
+// The UI preserves clip preferences when switching to continuous video.
+func (p PolicyConfig) clipsEnabled() bool {
+	return p.Mode != ModeVideo && p.ClipSeconds > 0
+}
+
 // Validate checks a policy before it is stored.
 func (p PolicyConfig) Validate() error {
 	if _, err := ParseMode(string(p.Mode)); err != nil {
@@ -169,7 +174,7 @@ type Recorder interface {
 type AutomationStatus struct {
 	Policy    PolicyConfig `json:"policy"`
 	JobActive bool         `json:"job_active"`
-	// Phase is what the automation is doing: idle, timelapse, clip, held.
+	// Phase is what the automation is doing: idle, timelapse, video, clip, held, manual.
 	Phase     string     `json:"phase"`
 	LastEvent string     `json:"last_event,omitempty"`
 	EventAt   *time.Time `json:"event_at,omitempty"`
@@ -232,10 +237,8 @@ func (a *Automation) OperatorOverride() {
 		return
 	}
 	a.manual = true
-	a.wantCapture = false
-	a.pendingClip = ""
 	a.owns = false
-	a.cancelClipLocked()
+	a.updateCaptureLocked()
 	a.status.Phase = "manual"
 	a.eventLocked("operator took manual control for this job")
 }
@@ -273,7 +276,6 @@ func NewAutomation(rec Recorder, store *PolicyStore, opts AutomationOptions) *Au
 	return a
 }
 
-// Status returns the automation state.
 // ResumeJob hands the camera back to job recording after the operator took
 // manual control during the current job. It reports whether it did.
 func (a *Automation) ResumeJob() bool {
@@ -286,7 +288,7 @@ func (a *Automation) ResumeJob() bool {
 		return false
 	}
 	a.manual = false
-	a.wantCapture = !(a.held && a.policy.StopOnHold)
+	a.updateCaptureLocked()
 	a.status.Phase = "idle"
 	a.eventLocked("operator handed the camera back to job recording")
 	a.mu.Unlock()
@@ -294,6 +296,7 @@ func (a *Automation) ResumeJob() bool {
 	return true
 }
 
+// Status returns the automation state.
 func (a *Automation) Status() AutomationStatus {
 	if a == nil {
 		return AutomationStatus{Policy: DefaultPolicy(), Phase: "idle"}
@@ -325,16 +328,18 @@ func (a *Automation) SetPolicy(p PolicyConfig) error {
 	}
 	a.mu.Lock()
 	a.policy = p
-	if !p.Enabled {
-		a.wantCapture = false
-		a.pendingClip = ""
-		a.cancelClipLocked()
-	} else if a.jobActive && !a.held && !a.manual {
-		a.wantCapture = true
-	}
+	a.updateCaptureLocked()
 	a.mu.Unlock()
 	a.kick()
 	return nil
+}
+
+func (a *Automation) updateCaptureLocked() {
+	a.wantCapture = a.jobActive && a.policy.Enabled && !a.manual && !(a.held && a.policy.StopOnHold)
+	if !a.wantCapture || !a.policy.clipsEnabled() {
+		a.pendingClip = ""
+		a.cancelClipLocked()
+	}
 }
 
 func (a *Automation) kick() {
@@ -385,18 +390,20 @@ func (a *Automation) Observe(st machine.Status) {
 		// ending it here would split the recording and add a start clip.
 		return
 	}
-	active := JobActive(st)
+	// Require player progress to start a job. A tool change or pause can
+	// temporarily omit it without ending a job we already observed.
+	held := st.State == machine.Hold || st.State == machine.Pause
+	active := JobActive(st) || (a.jobActive && (held || st.State == machine.Tool || st.State == machine.Wait))
 	p := a.policy
-	clipsOn := p.ClipSeconds > 0
+	clipsOn := p.clipsEnabled()
 
 	switch {
 	case st.State == machine.Alarm && a.jobActive:
-		a.jobActive = false
-		a.endJobLocked("alarm: capture stopped")
+		a.endJobLocked("alarm")
 		return
 	case active && !a.jobActive:
 		a.jobActive = true
-		a.held = false
+		a.held = held
 		a.nearEndDone = false
 		a.changeClipped = false
 		a.manual = false
@@ -407,38 +414,31 @@ func (a *Automation) Observe(st machine.Status) {
 			a.lastTool = st.Tool.Active
 		}
 		a.status.Clips = 0
+		a.updateCaptureLocked()
 		if !p.Enabled {
 			return
 		}
-		a.wantCapture = true
 		a.eventLocked("job started")
-		if clipsOn && p.ClipAtStart {
+		if a.wantCapture && clipsOn && p.ClipAtStart {
 			a.pendingClip = "job start"
 		}
 		return
 	case !active && a.jobActive:
-		a.jobActive = false
-		a.endJobLocked("job ended: capture stopped")
+		a.endJobLocked("job ended")
 		return
 	case !active:
 		return
 	}
 
 	// Job in progress.
-	if a.manual {
-		return
-	}
-	held := st.State == machine.Hold || st.State == machine.Pause
 	if held != a.held {
 		a.held = held
-		if p.Enabled && p.StopOnHold {
-			a.wantCapture = !held
+		a.updateCaptureLocked()
+		if !a.manual && p.Enabled && p.StopOnHold {
 			if held {
-				a.pendingClip = ""
-				a.cancelClipLocked()
-				a.eventLocked("job held: capture paused")
+				a.eventLocked("job held")
 			} else {
-				a.eventLocked("job resumed: capture resumed")
+				a.eventLocked("job resumed")
 			}
 		}
 	}
@@ -468,11 +468,11 @@ func (a *Automation) Observe(st machine.Status) {
 		}
 	}
 	a.toolChanging = changing
-	if p.Enabled && clipsOn && p.ClipAtToolChange && trigger && !a.held {
+	if a.wantCapture && clipsOn && p.ClipAtToolChange && trigger && !a.held {
 		a.requestClipLocked("tool change")
 	}
 
-	if p.Enabled && clipsOn && p.ClipNearEnd && !a.nearEndDone && len(st.Progress) >= 2 && st.Progress[1] >= float64(p.NearEndPercent) {
+	if p.Enabled && !a.manual && clipsOn && p.ClipNearEnd && !a.nearEndDone && len(st.Progress) >= 2 && st.Progress[1] >= float64(p.NearEndPercent) {
 		a.nearEndDone = true
 		if !a.held {
 			a.requestClipLocked("near end")
@@ -491,16 +491,19 @@ func (a *Automation) requestClipLocked(reason string) {
 }
 
 func (a *Automation) endJobLocked(event string) {
+	a.jobActive = false
 	a.held = false
-	a.pendingClip = ""
-	a.cancelClipLocked()
-	if a.wantCapture || a.owns {
+	a.updateCaptureLocked()
+	if a.policy.Enabled || a.owns {
 		a.eventLocked(event)
 	}
-	a.wantCapture = false
-	if !a.policy.KeepCaptureAfterJob {
-		a.stopAfterJob = true
-		a.stopTries = 0
+	a.stopAfterJob = !a.policy.KeepCaptureAfterJob
+	a.stopTries = 0
+	if !a.stopAfterJob {
+		// Transfer ownership, including a running clip. Cancelling its timer
+		// must not stop the shutter or switch back to time-lapse.
+		a.owns = false
+		a.status.Phase = "idle"
 	}
 }
 
@@ -592,27 +595,27 @@ func (a *Automation) worker(ctx context.Context) {
 func (a *Automation) step(ctx context.Context) error {
 	for {
 		a.mu.Lock()
-		want, clip, p := a.wantCapture, a.pendingClip, a.policy
+		clip := a.pendingClip
 		a.pendingClip = ""
 		a.mu.Unlock()
-		if clip != "" && want {
-			if err := a.runClip(ctx, clip, p); err != nil {
+		if clip != "" {
+			if err := a.runClip(ctx, clip); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := a.reconcile(ctx, p); err != nil {
+		if err := a.reconcile(ctx); err != nil {
 			return err
 		}
 		return a.stopAfterJobCapture(ctx)
 	}
 }
 
-func (a *Automation) reconcile(ctx context.Context, p PolicyConfig) error {
-	a.mu.Lock()
-	want, owns := a.wantCapture, a.owns
-	a.mu.Unlock()
+func (a *Automation) reconcile(ctx context.Context) error {
 	cam := a.rec.Snapshot().Camera
+	a.mu.Lock()
+	want, owns, p := a.wantCapture, a.owns, a.policy
+	a.mu.Unlock()
 	if want {
 		if reason := captureBlocked(cam, p); reason != "" {
 			want = false
@@ -625,8 +628,16 @@ func (a *Automation) reconcile(ctx context.Context, p PolicyConfig) error {
 	}
 	switch {
 	case want:
+		phase := "timelapse"
+		if p.Mode == ModeVideo {
+			phase = "video"
+		}
 		if owns && cam != nil && cam.Recording && capturing(cam, p) {
-			a.setPhase("timelapse")
+			a.mu.Lock()
+			if a.wantCapture {
+				a.status.Phase = phase
+			}
+			a.mu.Unlock()
 			return nil
 		}
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -636,14 +647,8 @@ func (a *Automation) reconcile(ctx context.Context, p PolicyConfig) error {
 			return fmt.Errorf("start %s: %w", p.Mode, err)
 		}
 		a.mu.Lock()
-		a.owns = true
-		a.status.LastError = ""
-		stillWanted := a.wantCapture
+		a.startedLocked(phase)
 		a.mu.Unlock()
-		a.setPhase("timelapse")
-		if !stillWanted {
-			a.kick()
-		}
 		return nil
 	case owns:
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -668,17 +673,21 @@ func (a *Automation) setIdlePhase() {
 	defer a.mu.Unlock()
 	if a.jobActive && a.manual {
 		a.status.Phase = "manual"
-	} else if a.jobActive && a.held {
+	} else if a.jobActive && a.held && a.policy.Enabled && a.policy.StopOnHold {
 		a.status.Phase = "held"
 	} else {
 		a.status.Phase = "idle"
 	}
 }
 
-func (a *Automation) setPhase(phase string) {
-	a.mu.Lock()
-	a.status.Phase = phase
-	a.mu.Unlock()
+// A start can finish after a hold, job end or manual takeover. Only keep
+// ownership if automation still controls the job or owes a stop.
+func (a *Automation) startedLocked(phase string) {
+	a.owns = !a.manual && (a.jobActive || a.stopAfterJob)
+	a.status.LastError = ""
+	if a.wantCapture {
+		a.status.Phase = phase
+	}
 }
 
 // capturing reports whether the camera already records what p asks for,
@@ -719,19 +728,22 @@ func clipBlocked(cam *CameraStatus, p PolicyConfig) string {
 
 // runClip records a real-time clip; the following reconcile switches back
 // to the job's time-lapse mode. A hold or job end cancels the clip early.
-func (a *Automation) runClip(ctx context.Context, reason string, p PolicyConfig) error {
-	if blocked := clipBlocked(a.rec.Snapshot().Camera, p); blocked != "" {
-		a.mu.Lock()
+func (a *Automation) runClip(ctx context.Context, reason string) error {
+	cam := a.rec.Snapshot().Camera
+	a.mu.Lock()
+	p := a.policy
+	if !a.wantCapture || !p.clipsEnabled() || captureBlocked(cam, p) != "" {
+		a.mu.Unlock()
+		return nil
+	}
+	if blocked := clipBlocked(cam, p); blocked != "" {
 		a.eventLocked(blocked)
 		a.mu.Unlock()
 		return nil
 	}
 	clipCtx, cancel := context.WithCancel(ctx)
-	a.mu.Lock()
 	a.clipCancel = cancel
 	a.lastClipAt = a.now()
-	a.status.Phase = "clip"
-	a.eventLocked("clip: " + reason)
 	a.mu.Unlock()
 	defer func() {
 		cancel()
@@ -747,12 +759,23 @@ func (a *Automation) runClip(ctx context.Context, reason string, p PolicyConfig)
 		return fmt.Errorf("clip (%s): %w", reason, err)
 	}
 	a.mu.Lock()
-	a.owns = true
-	a.status.Clips++
+	a.startedLocked("clip")
+	if clipCtx.Err() == nil {
+		a.status.Clips++
+		a.eventLocked("clip: " + reason)
+	}
 	a.mu.Unlock()
 	sleepCtx(clipCtx, time.Duration(p.ClipSeconds)*a.clipUnit)
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	a.mu.Lock()
+	// A manual takeover or keep-after-job releases ownership. Switching to
+	// continuous video can simply keep the current file open.
+	stop := a.owns && !(a.wantCapture && a.policy.Mode == ModeVideo)
+	a.mu.Unlock()
+	if !stop {
+		return nil
 	}
 	// Stop explicitly so the clip ends as its own file even when the next
 	// step is a stop anyway.

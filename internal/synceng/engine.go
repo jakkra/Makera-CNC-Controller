@@ -8,8 +8,11 @@ package synceng
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strings"
@@ -294,7 +297,7 @@ func (e *Engine) execute(c *client.Conn, job store.Job) error {
 		// upload may have arrived while the rm was in flight.
 		if entry, ok, err := e.store.DeleteEntryIfSync(job.Path, store.PendingDelete, store.Deleting); err != nil {
 			return machineCompletedError{job: job, err: err}
-		} else if ok && entry.CachePath != "" {
+		} else if ok && filepolicy.IsWithinDir(e.store.CacheDir(), entry.CachePath) {
 			os.Remove(entry.CachePath)
 		}
 		return nil
@@ -336,7 +339,7 @@ func (e *Engine) execute(c *client.Conn, job store.Job) error {
 		// controller-provided MD5 sidecar during the upload, but does not make
 		// this immediate md5sum part of the transfer contract. Keep it strictly
 		// best-effort so a cache flush race cannot hold the queue for a minute.
-		if e.postUploadCheckTimeout > 0 {
+		if e.postUploadCheckTimeout > 0 && e.supportsMetadataMD5() {
 			if remoteMD5, mErr := c.Md5(job.Path, e.postUploadCheckTimeout); mErr != nil {
 				log.Printf("synceng: post-upload md5 check skipped for %s: %v", job.Path, mErr)
 			} else if remoteMD5 != job.MD5 {
@@ -419,6 +422,16 @@ func (e *Engine) doUpload(c *client.Conn, job store.Job) error {
 		return err
 	}
 	defer f.Close()
+	// Upload reads with ReadAt. Verify this same open revision before the
+	// first transfer frame, even when the machine trusts our MD5 sidecar.
+	hash := md5.New()
+	n, err := io.Copy(hash, f)
+	if err != nil {
+		return err
+	}
+	if n != job.Size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), job.MD5) {
+		return fmt.Errorf("synceng: upload cache content differs from queued revision for %s", job.Path)
+	}
 	return c.Upload(job.Path, f, job.Size, job.MD5, e.opTimeout, e.reportTransfer(job))
 }
 
@@ -439,8 +452,13 @@ func (e *Engine) uploadCompressed(c *client.Conn, job store.Job) error {
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 
-	if _, err := quicklz.CompressStream(tmp, in); err != nil {
+	hash := md5.New()
+	n, err := quicklz.CompressStream(tmp, io.TeeReader(in, hash))
+	if err != nil {
 		return err
+	}
+	if n != job.Size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), job.MD5) {
+		return fmt.Errorf("synceng: upload cache content differs from queued revision for %s", job.Path)
 	}
 	size, err := tmp.Seek(0, os.SEEK_CUR)
 	if err != nil {

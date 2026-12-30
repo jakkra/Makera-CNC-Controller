@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,17 +124,19 @@ type Service struct {
 	activeProbeLast        time.Time
 	activeProbeLoaded      bool
 	activeProbeUnsupported bool
+	activeProbeGeneration  uint64
+	activePlayback         protocol.PlayStatus // machine identity, independent of preview selection
 
 	// execution is the latest machine-observed job/spindle context. It is kept
 	// independently of UI settings, and selectively checkpointed through the
 	// store so a proxy restart does not turn a known spindle setup into a guess.
-	executionMu           sync.RWMutex
-	executionPersistMu    sync.Mutex
-	execution             store.ExecutionContext
-	executionPersistedAt  time.Time
-	executionRecoveryMu   sync.Mutex
-	executionRecoveryPath string
-	executionRecoveryAt   time.Time
+	executionMu          sync.RWMutex
+	executionPersistMu   sync.Mutex
+	execution            store.ExecutionContext
+	executionPersistedAt time.Time
+	executionRecoveryMu  sync.Mutex
+	executionRecoveryKey pausedSpindleScanKey
+	executionRecoveryAt  time.Time
 
 	// pausedSpindleScan memoizes whether the paused program restarts the
 	// spindle before its next feed move (see paused_resume.go).
@@ -269,24 +273,37 @@ func (s *Service) startRunHistoryObservers() {
 	}()
 }
 
+// Prefer the observed player to the browser selection. A selection alone
+// remains a display hint for machines without player identity support.
+func (s *Service) playerHint() protocol.PlayStatus {
+	s.activeProbeMu.Lock()
+	playback := s.activePlayback
+	s.activeProbeMu.Unlock()
+	if playback.Path == "" {
+		playback.Path = s.store.ActiveGcodePath()
+	}
+	return playback
+}
+
 func (s *Service) attentionContext(st machine.Status) attention.Context {
-	jobPath := s.store.ActiveGcodePath()
+	player := s.playerHint()
+	jobPath := player.Path
 	ctx := attention.Context{JobPath: jobPath}
 
 	s.attentionMetaMu.Lock()
 	defer s.attentionMetaMu.Unlock()
 
-	source := s.attentionMarkerSource(jobPath)
+	source := s.attentionMarkerSource(jobPath) + "\x00" + player.MD5
 	metadataChanged := jobPath != s.attentionMetaJobPath || source != s.attentionMetaSource
 	if metadataChanged {
 		s.attentionMetaJobPath = jobPath
 		s.attentionMetaSource = source
-		s.attentionMetaMarkers = s.loadAttentionMarkers(jobPath)
+		s.attentionMetaMarkers = s.loadAttentionMarkers(player)
 		s.attentionMetaNext = 0
 	}
 	if st.State == machine.Run && runStartedAfter(s.attentionMetaLastState) {
-		s.attentionMetaSource = s.attentionMarkerSource(jobPath)
-		s.attentionMetaMarkers = s.loadAttentionMarkers(jobPath)
+		s.attentionMetaSource = source
+		s.attentionMetaMarkers = s.loadAttentionMarkers(player)
 		s.attentionMetaNext = 0
 	}
 	enteringPause := (st.State == machine.Wait || st.State == machine.Pause) &&
@@ -321,20 +338,19 @@ func (s *Service) attentionMarkerSource(jobPath string) string {
 	return string(entry.CacheState) + "\x00" + entry.CachePath + "\x00" + entry.MD5
 }
 
-func (s *Service) loadAttentionMarkers(jobPath string) []attention.Marker {
-	if jobPath == "" {
+func (s *Service) loadAttentionMarkers(player protocol.PlayStatus) []attention.Marker {
+	if player.Path == "" {
 		return nil
 	}
-	entry, ok := s.store.GetEntry(jobPath)
-	if !ok || entry.CacheState != store.CacheReady || entry.CachePath == "" {
-		return nil
-	}
-	file, err := os.Open(entry.CachePath)
+	rc, entry, err := s.ReadCache(player.Path)
 	if err != nil {
 		return nil
 	}
-	defer file.Close()
-	return attention.ParseGcodeMarkers(file, 100)
+	defer rc.Close()
+	if player.MD5 != "" && !strings.EqualFold(entry.MD5, player.MD5) {
+		return nil
+	}
+	return attention.ParseGcodeMarkers(rc, 100)
 }
 
 func runStartedAfter(previous machine.State) bool {
@@ -551,11 +567,42 @@ func (s *Service) Status() MachineStatus {
 // that lets a program-authored pause resume before the spindle is running
 // when the program itself starts the spindle before its next feed move.
 func (s *Service) jobControlStateFor(st machine.Status) JobControlState {
-	control := jobControlState(st, s.ExecutionContext())
-	if control.Paused && !control.CanResume && s.pausedProgramRestartsSpindle(st) {
-		control.CanResume = true
+	context := s.ExecutionContext()
+	s.activeProbeMu.Lock()
+	playback := s.activePlayback
+	s.activeProbeMu.Unlock()
+	if st.State == machine.Pause && spindleBoundToPlayer(context.Spindle) && !spindleMatchesPlayer(context.Spindle, playback, playerLine(st)) {
+		// The UI must offer explicit inputs while the current file or line
+		// is still unknown, even if an old checkpoint has a complete command.
+		context.Spindle = store.ExecutionSpindleContext{Stopped: context.Spindle.Stopped}
+	}
+	control := jobControlState(st, context)
+	if control.Paused && !control.CanResume {
+		control.CanResume = s.pausedProgramRestartsSpindle(st, playback)
 	}
 	return control
+}
+
+func playerLine(st machine.Status) int64 {
+	if len(st.Progress) == 0 || !finite(st.Progress[0]) {
+		return 0
+	}
+	line := int64(st.Progress[0])
+	if line <= 0 || float64(line) != st.Progress[0] {
+		return 0
+	}
+	return line
+}
+
+func spindleBoundToPlayer(spindle store.ExecutionSpindleContext) bool {
+	// Older checkpoints from the program scanner have no revision. They
+	// must be recovered again before they may supply restart defaults.
+	return spindle.Source == "active_gcode" || spindle.PlayerPath != "" || spindle.PlayerMD5 != ""
+}
+
+func spindleMatchesPlayer(spindle store.ExecutionSpindleContext, player protocol.PlayStatus, line int64) bool {
+	return line > 0 && spindle.PlayerLine == line && player.Path != "" && spindle.PlayerPath == player.Path &&
+		player.MD5 != "" && strings.EqualFold(spindle.PlayerMD5, player.MD5)
 }
 
 // ExecutionContext returns the current in-memory view. Unlike the store's
@@ -614,10 +661,12 @@ func (s *Service) observeExecutionStatus(st machine.Status) {
 	if st.ObservedAt.IsZero() {
 		return
 	}
-	path := ""
+	var player protocol.PlayStatus
 	if stateMayReportActiveGcode(st.State) {
-		path = strings.TrimSpace(s.store.ActiveGcodePath())
+		player = s.playerHint()
 	}
+	path := player.Path
+	line := playerLine(st)
 	// A newly identified job is high-value context and should survive a
 	// restart immediately. Per-line progress is deliberately checkpointed much
 	// less often below, so a long program does not fsync state.json on every
@@ -625,6 +674,17 @@ func (s *Service) observeExecutionStatus(st machine.Status) {
 	forcePathCheckpoint := path != "" && path != s.ExecutionContext().Job.Path
 	s.updateExecutionContext(st.ObservedAt, forcePathCheckpoint, func(context *store.ExecutionContext) bool {
 		changed := false
+		// An RPM report has no direction. Never combine it with a previous
+		// player's M3/M4, or one from an earlier pause in the same file.
+		sp := context.Spindle
+		playerChanged := player.MD5 != "" && (sp.PlayerPath != path || !strings.EqualFold(sp.PlayerMD5, player.MD5))
+		lineChanged := st.State == machine.Pause && line > 0 && sp.PlayerLine != line
+		ended := st.State != machine.Unknown && !stateMayReportActiveGcode(st.State)
+		if !st.ObservedAt.Before(sp.UpdatedAt) && (sp.Direction != "" || sp.SpeedKnown) &&
+			(playerChanged || (spindleBoundToPlayer(sp) && (lineChanged || ended))) {
+			context.Spindle = store.ExecutionSpindleContext{Stopped: sp.Stopped, UpdatedAt: st.ObservedAt}
+			changed = true
+		}
 		if stateMayReportActiveGcode(st.State) {
 			if path != "" && context.Job.Path != path {
 				context.Job.Path = path
@@ -632,19 +692,17 @@ func (s *Service) observeExecutionStatus(st machine.Status) {
 				context.Job.UpdatedAt = st.ObservedAt
 				changed = true
 			}
-			if len(st.Progress) > 0 && finite(st.Progress[0]) {
-				line := int64(st.Progress[0])
-				if line > 0 && context.Job.CurrentLine != line {
-					context.Job.CurrentLine = line
-					if context.Job.Path == "" {
-						context.Job.Source = "status"
-					}
-					context.Job.UpdatedAt = st.ObservedAt
-					changed = true
+			if line > 0 && context.Job.CurrentLine != line {
+				context.Job.CurrentLine = line
+				if context.Job.Path == "" {
+					context.Job.Source = "status"
 				}
+				context.Job.UpdatedAt = st.ObservedAt
+				changed = true
 			}
 		}
 		if spindle := st.Spindle; spindle != nil && !st.ObservedAt.Before(context.Spindle.UpdatedAt) && finite(spindle.TargetRPM) && spindle.TargetRPM > 0 &&
+			!(spindleBoundToPlayer(context.Spindle) && spindleIsStopped(spindle)) &&
 			(context.Spindle.Direction == "M3" || context.Spindle.Direction == "M4") {
 			if !context.Spindle.SpeedKnown || math.Abs(context.Spindle.SpeedRPM-spindle.TargetRPM) > 0.5 {
 				context.Spindle.SpeedRPM = spindle.TargetRPM
@@ -667,8 +725,9 @@ func (s *Service) observeExecutionStatus(st machine.Status) {
 		}
 		return changed
 	})
-	if path != "" && len(st.Progress) > 0 && finite(st.Progress[0]) {
-		s.maybeRecoverSpindleContextFromActiveGcode(path, int64(st.Progress[0]), st.ObservedAt)
+	// A preview cannot supply the direction or RPM for a physical restart.
+	if player.MD5 != "" && line > 0 {
+		s.maybeRecoverSpindleContextFromActiveGcode(player, line, st.ObservedAt, st.State == machine.Pause)
 	}
 }
 
@@ -691,10 +750,24 @@ func (s *Service) recordExecutionCommand(text, source string, observedAt time.Ti
 	if observedAt.IsZero() {
 		observedAt = time.Now()
 	}
+	s.activeProbeMu.Lock()
+	player := s.activePlayback
+	s.activeProbeMu.Unlock()
 	s.updateExecutionContext(observedAt, true, func(context *store.ExecutionContext) bool {
 		changed := false
-		if words.hasSpeed {
-			known := finite(words.speed) && words.speed > 0
+		if player.MD5 != "" && (words.hasSpeed || slices.Contains(words.commands, 3) || slices.Contains(words.commands, 4)) {
+			// A direct command during this pause takes precedence over a scan.
+			// M5 alone must never reassign the previous direction to a new job.
+			if !spindleMatchesPlayer(context.Spindle, player, context.Job.CurrentLine) {
+				context.Spindle = store.ExecutionSpindleContext{
+					PlayerPath: player.Path, PlayerMD5: player.MD5, PlayerLine: context.Job.CurrentLine,
+					Stopped: context.Spindle.Stopped, UpdatedAt: observedAt,
+				}
+				changed = true
+			}
+		}
+		if words.hasSpeed || words.ambiguousSpeed {
+			known := !words.ambiguousSpeed && finite(words.speed) && words.speed > 0
 			if context.Spindle.SpeedKnown != known || (known && math.Abs(context.Spindle.SpeedRPM-words.speed) > 0.0001) {
 				context.Spindle.SpeedKnown = known
 				if known {
@@ -732,9 +805,10 @@ func (s *Service) recordExecutionCommand(text, source string, observedAt time.Ti
 }
 
 type spindleWords struct {
-	commands []int
-	speed    float64
-	hasSpeed bool
+	commands       []int
+	ambiguousSpeed bool
+	speed          float64
+	hasSpeed       bool
 }
 
 // parseSpindleWords recognizes ordinary compact and spaced G-code spellings
@@ -742,44 +816,34 @@ type spindleWords struct {
 // as commands. The caller owns the modal relationship between successive
 // lines.
 func parseSpindleWords(line string) spindleWords {
-	if i := strings.IndexAny(line, ";("); i >= 0 {
-		line = line[:i]
-	}
-	line = strings.ToUpper(line)
-	var speed float64
-	hasSpeed := false
+	return spindleBlock(parseGcodeWords(stripGcodeComments(line)))
+}
+
+// S is also a parameter of commands such as G4, M220 and M851. Only a
+// standalone speed word or a spindle block establishes a restart speed.
+func spindleBlock(block []gword) spindleWords {
 	var words spindleWords
-	for i := 0; i < len(line); {
-		letter := line[i]
-		if letter != 'M' && letter != 'S' {
-			i++
-			continue
-		}
-		start := i + 1
-		i = start
-		if i < len(line) && (line[i] == '+' || line[i] == '-') {
-			i++
-		}
-		for i < len(line) && ((line[i] >= '0' && line[i] <= '9') || line[i] == '.') {
-			i++
-		}
-		if start == i {
-			continue
-		}
-		value, err := strconv.ParseFloat(line[start:i], 64)
-		if err != nil || !finite(value) {
-			continue
-		}
-		if letter == 'S' {
-			speed, hasSpeed = value, true
-			continue
-		}
-		if value == 3 || value == 4 || value == 5 {
-			words.commands = append(words.commands, int(value))
+	otherCommand := false
+	for _, word := range block {
+		switch word.letter {
+		case 'S':
+			words.speed, words.hasSpeed = word.value, true
+		case 'M':
+			if word.value == 3 || word.value == 4 || word.value == 5 {
+				words.commands = append(words.commands, int(word.value))
+			} else {
+				otherCommand = true
+			}
+		case 'G':
+			otherCommand = true
 		}
 	}
-	words.speed = speed
-	words.hasSpeed = hasSpeed
+	if otherCommand {
+		// In a mixed block S may belong to a different command. An M3/M4
+		// with an ambiguous S must not inherit a previous positive speed.
+		words.ambiguousSpeed = words.hasSpeed && (slices.Contains(words.commands, 3) || slices.Contains(words.commands, 4))
+		words.hasSpeed = false
+	}
 	return words
 }
 
@@ -861,7 +925,8 @@ func machineJobProgress(st machine.Status, activePath string) *MachineJobProgres
 // when the active source has been parsed. Falling back preserves useful status
 // for externally started jobs or files that are not yet cached.
 func (s *Service) machineJobProgress(st machine.Status) *MachineJobProgress {
-	path := s.store.ActiveGcodePath()
+	player := s.playerHint()
+	path := player.Path
 	progress := machineJobProgress(st, path)
 	if progress == nil || path == "" {
 		return progress
@@ -870,7 +935,7 @@ func (s *Service) machineJobProgress(st machine.Status) *MachineJobProgress {
 	active := s.activeGcode
 	s.activeMu.Unlock()
 	entry, exists := s.store.GetEntry(path)
-	if active.Path != path || !exists || active.MD5 != entry.MD5 {
+	if active.Path != path || !exists || active.MD5 != entry.MD5 || (player.MD5 != "" && !strings.EqualFold(player.MD5, entry.MD5)) {
 		return progress
 	}
 	override := 100.0
@@ -1216,9 +1281,8 @@ func (s *Service) PruneCache(olderThan time.Duration) (CachePruneReport, error) 
 	if olderThan <= 0 {
 		olderThan = time.Hour
 	}
-	// Cache filenames are stable per remote path. Hold the same lock used by
-	// upload/fetch/rename commits so an orphan discovered below cannot be
-	// replaced with newly uploaded content between Stat and Remove.
+	// Observe the catalog and cache together, outside the interval between
+	// installing a revision and publishing its catalog reference.
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 
@@ -2105,97 +2169,38 @@ func normalizeRemote(p string) (string, error) {
 	return clean, nil
 }
 
-// cacheNameFor derives a stable cache filename for a remote path.
+// A revision keeps its own cache file across machine renames. Reusing the
+// source name must never overwrite bytes still referenced by another path,
+// an open reader or an in-flight job.
 func (s *Service) cacheNameFor(remote string) string {
 	sum := md5.Sum([]byte(remote))
-	return filepath.Join(s.cacheDir, hex.EncodeToString(sum[:]))
+	return filepath.Join(s.cacheDir, hex.EncodeToString(sum[:])+"-"+rand.Text())
 }
 
-type cacheReplacement struct {
-	target        string
-	backup        string
-	restoreSource string
-	hadBackup     bool
-	committed     bool
+// installCacheFile makes completed bytes durable before publishing their name
+// in the store. A crash before the store commit leaves an unreferenced file
+// for maintenance, with the previous revision still intact.
+func (s *Service) installCacheFile(staged *os.File, target string) error {
+	if err := staged.Sync(); err != nil {
+		staged.Close()
+		return err
+	}
+	if err := staged.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(staged.Name(), target); err != nil {
+		return err
+	}
+	s.syncCacheDir()
+	return nil
 }
 
-func (s *Service) backupCacheTarget(target string) (string, bool, error) {
-	if _, err := os.Stat(target); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", false, nil
-		}
-		return "", false, err
+func (s *Service) syncCacheDir() {
+	// Directory fsync is unavailable on some supported filesystems.
+	if dir, err := os.Open(s.cacheDir); err == nil {
+		dir.Sync()
+		dir.Close()
 	}
-	backup, err := os.CreateTemp(s.cacheDir, "cache-backup-*.tmp")
-	if err != nil {
-		return "", false, err
-	}
-	backupPath := backup.Name()
-	if err := backup.Close(); err != nil {
-		os.Remove(backupPath)
-		return "", false, err
-	}
-	os.Remove(backupPath)
-	if err := os.Rename(target, backupPath); err != nil {
-		return "", false, err
-	}
-	return backupPath, true, nil
-}
-
-func (s *Service) replaceCacheFile(staged, target string) (*cacheReplacement, error) {
-	backup, hadBackup, err := s.backupCacheTarget(target)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Rename(staged, target); err != nil {
-		if hadBackup {
-			_ = os.Rename(backup, target)
-		}
-		return nil, err
-	}
-	return &cacheReplacement{target: target, backup: backup, hadBackup: hadBackup}, nil
-}
-
-func (s *Service) moveCacheFile(source, target string) (*cacheReplacement, error) {
-	if source == target {
-		return &cacheReplacement{committed: true}, nil
-	}
-	backup, hadBackup, err := s.backupCacheTarget(target)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Rename(source, target); err != nil {
-		if hadBackup {
-			_ = os.Rename(backup, target)
-		}
-		return nil, err
-	}
-	return &cacheReplacement{target: target, backup: backup, restoreSource: source, hadBackup: hadBackup}, nil
-}
-
-func (r *cacheReplacement) Commit() {
-	if r == nil || r.committed {
-		return
-	}
-	if r.hadBackup {
-		_ = os.Remove(r.backup)
-	}
-	r.committed = true
-}
-
-func (r *cacheReplacement) Rollback() {
-	if r == nil || r.committed {
-		return
-	}
-	if r.restoreSource != "" {
-		_ = os.Rename(r.target, r.restoreSource)
-	} else {
-		_ = os.Remove(r.target)
-	}
-	if r.hadBackup {
-		_ = os.Rename(r.backup, r.target)
-	}
-	r.committed = true
 }
 
 // Upload writes content to the local cache immediately and enqueues an upload
@@ -2211,67 +2216,64 @@ func (s *Service) UploadOrdered(remotePath string, r io.Reader, order int) (stor
 		return store.Entry{}, err
 	}
 
-	cachePath := s.cacheNameFor(remote)
-	// Stage into a unique temp file in the cache dir so concurrent writes to the
-	// same path can't corrupt a shared temp or race on the rename. CreateTemp in
-	// the cache dir keeps the final rename on the same filesystem (atomic).
 	f, err := os.CreateTemp(s.cacheDir, "upload-*.tmp")
 	if err != nil {
 		return store.Entry{}, err
 	}
-	tmp := f.Name()
+	defer os.Remove(f.Name())
 	h := md5.New()
 	size, err := io.Copy(io.MultiWriter(f, h), r)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
 	if err != nil {
-		os.Remove(tmp)
+		f.Close()
 		return store.Entry{}, err
 	}
-	md5hex := hex.EncodeToString(h.Sum(nil))
 
-	// Commit atomically: rename the staged temp over the cache file, record the
-	// catalog entry, supersede any older still-queued upload of this path (its
-	// content is now stale), and enqueue this upload. Serialized so concurrent
-	// writers to the same path can't leave the cache file, entry MD5, and job
-	// describing different content.
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
-
-	replacement, err := s.replaceCacheFile(tmp, cachePath)
-	if err != nil {
-		os.Remove(tmp)
-		return store.Entry{}, err
-	}
-	defer replacement.Rollback()
-
 	entry := store.Entry{
 		Path:       remote,
 		Size:       size,
 		MTime:      time.Now(),
-		MD5:        md5hex,
-		CachePath:  cachePath,
+		MD5:        hex.EncodeToString(h.Sum(nil)),
+		CachePath:  s.cacheNameFor(remote),
 		CacheState: store.CacheReady,
 		Sync:       store.PendingUpload,
 	}
-	if err := s.store.Batch(func(b *store.Batch) error {
-		b.DiscardJobs(remote, store.JobDelete)
-		b.SupersedeQueuedUploads(remote)
-		job := b.Enqueue(store.Job{
-			Kind:      store.JobUpload,
-			Path:      remote,
-			CachePath: cachePath,
-			MD5:       md5hex,
-			Size:      size,
-		})
-		entry.Upcoming = upcomingProgram(job, order)
-		b.PutEntry(entry)
-		return nil
-	}); err != nil {
+	return s.commitUpload(f, entry, order)
+}
+
+// Caller holds commitMu. Publish a staged range or a complete upload, its
+// revision and the queue change together.
+func (s *Service) commitUpload(f *os.File, entry store.Entry, order int) (store.Entry, error) {
+	if err := s.installCacheFile(f, entry.CachePath); err != nil {
 		return store.Entry{}, err
 	}
-	replacement.Commit()
+	var previous store.Entry
+	if err := s.store.Batch(func(b *store.Batch) error {
+		previous, _ = b.GetEntry(entry.Path)
+		b.DiscardJobs(entry.Path, store.JobDelete)
+		b.SupersedeQueuedUploads(entry.Path)
+		if entry.Sync == store.PendingUpload {
+			job := b.Enqueue(store.Job{
+				Kind:      store.JobUpload,
+				Path:      entry.Path,
+				CachePath: entry.CachePath,
+				MD5:       entry.MD5,
+				Size:      entry.Size,
+			})
+			entry.Upcoming = upcomingProgram(job, order)
+		}
+		entry = b.PutEntry(entry)
+		return nil
+	}); err != nil {
+		os.Remove(entry.CachePath)
+		return store.Entry{}, err
+	}
+	// Partial ranges have no transfer job. Release the previous prefix now
+	// instead of retaining a full copy for every chunk until maintenance.
+	if previous.Sync == store.LocalOnly && filepolicy.IsWithinDir(s.cacheDir, previous.CachePath) {
+		os.Remove(previous.CachePath)
+	}
 	return entry, nil
 }
 
@@ -2310,60 +2312,46 @@ func (s *Service) UploadRange(remotePath string, start, end, total int64, r io.R
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 
-	cachePath := s.cacheNameFor(remote)
-	entry, complete, err := s.mergeUploadRange(remote, cachePath, partPath, start, end, total)
-	if err != nil {
-		return store.Entry{}, false, err
-	}
-	return entry, complete, nil
+	return s.mergeUploadRange(remote, partPath, start, end, total)
 }
 
-func (s *Service) mergeUploadRange(remote, cachePath, partPath string, start, end, total int64) (store.Entry, bool, error) {
+func (s *Service) mergeUploadRange(remote, partPath string, start, end, total int64) (store.Entry, bool, error) {
 	merge, err := os.CreateTemp(s.cacheDir, "upload-range-*.tmp")
 	if err != nil {
 		return store.Entry{}, false, err
 	}
-	mergePath := merge.Name()
-	cleanup := true
-	defer func() {
-		merge.Close()
-		if cleanup {
-			os.Remove(mergePath)
-		}
-	}()
+	defer os.Remove(merge.Name())
+	defer merge.Close()
 
-	currentSize := int64(0)
-	if existing, ok := s.store.GetEntry(remote); ok && existing.CachePath != "" {
+	// Byte zero always begins a fresh revision. Only a staged prefix can
+	// supply earlier bytes; a complete older program is never a continuation.
+	// Older stores did not record RangeTotal for their partial uploads.
+	h := md5.New()
+	dst := io.MultiWriter(merge, h)
+	if start > 0 {
+		existing, ok := s.store.GetEntry(remote)
+		if !ok || existing.Sync != store.LocalOnly || existing.MD5 != "" || existing.Size < start ||
+			(existing.RangeTotal != 0 && existing.RangeTotal != total) ||
+			!filepolicy.IsWithinDir(s.cacheDir, existing.CachePath) {
+			return store.Entry{}, false, fmt.Errorf("%w: upload range has no matching staged prefix", ErrInvalidArgument)
+		}
 		old, err := os.Open(existing.CachePath)
 		if err != nil {
 			return store.Entry{}, false, err
 		}
-		currentSize, err = io.Copy(merge, old)
-		closeErr := old.Close()
-		if err == nil {
-			err = closeErr
-		}
+		_, err = io.CopyN(dst, old, start)
+		old.Close()
 		if err != nil {
 			return store.Entry{}, false, err
 		}
-	}
-	if start > currentSize {
-		return store.Entry{}, false, fmt.Errorf("service: upload range starts at %d with only %d contiguous bytes staged", start, currentSize)
 	}
 
 	part, err := os.Open(partPath)
 	if err != nil {
 		return store.Entry{}, false, err
 	}
-	if _, err := merge.Seek(start, io.SeekStart); err != nil {
-		part.Close()
-		return store.Entry{}, false, err
-	}
-	written, err := io.Copy(merge, part)
-	closeErr := part.Close()
-	if err == nil {
-		err = closeErr
-	}
+	written, err := io.Copy(dst, part)
+	part.Close()
 	if err != nil {
 		return store.Entry{}, false, err
 	}
@@ -2371,86 +2359,23 @@ func (s *Service) mergeUploadRange(remote, cachePath, partPath string, start, en
 		return store.Entry{}, false, fmt.Errorf("service: staged upload range changed size")
 	}
 
-	contiguous := currentSize
-	if end+1 > contiguous {
-		contiguous = end + 1
-	}
-	complete := contiguous >= total
-	stagedSize := contiguous
-	if complete {
-		stagedSize = total
-	}
-	if err := merge.Truncate(stagedSize); err != nil {
-		return store.Entry{}, false, err
-	}
-	if err := merge.Close(); err != nil {
-		return store.Entry{}, false, err
-	}
-	replacement, err := s.replaceCacheFile(mergePath, cachePath)
-	if err != nil {
-		return store.Entry{}, false, err
-	}
-	cleanup = false
-	defer replacement.Rollback()
-
 	entry := store.Entry{
 		Path:       remote,
-		Size:       stagedSize,
+		Size:       end + 1,
+		RangeTotal: total,
 		MTime:      time.Now(),
-		CachePath:  cachePath,
+		CachePath:  s.cacheNameFor(remote),
 		CacheState: store.CacheReady,
 		Sync:       store.LocalOnly,
 	}
+	complete := entry.Size == total
 	if complete {
-		md5hex, err := fileMD5(cachePath, total)
-		if err != nil {
-			return store.Entry{}, false, err
-		}
-		entry.MD5 = md5hex
+		entry.MD5 = hex.EncodeToString(h.Sum(nil))
 		entry.Sync = store.PendingUpload
+		entry.RangeTotal = 0
 	}
-	if err := s.store.Batch(func(b *store.Batch) error {
-		b.DiscardJobs(remote, store.JobDelete)
-		b.SupersedeQueuedUploads(remote)
-		if complete {
-			job := b.Enqueue(store.Job{
-				Kind:      store.JobUpload,
-				Path:      remote,
-				CachePath: cachePath,
-				MD5:       entry.MD5,
-				Size:      total,
-			})
-			entry.Upcoming = upcomingProgram(job, 0)
-		}
-		b.PutEntry(entry)
-		return nil
-	}); err != nil {
-		return store.Entry{}, false, err
-	}
-	replacement.Commit()
-	return entry, complete, nil
-}
-
-func fileMD5(path string, wantSize int64) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := md5.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", err
-	}
-	if n != wantSize {
-		return "", fmt.Errorf("service: staged upload size %d does not match Content-Range total %d", n, wantSize)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func (s *Service) discardQueuedDeletesForWrite(remote string) error {
-	_, _, err := s.store.DiscardJobs(remote, store.JobDelete)
-	return err
+	entry, err = s.commitUpload(merge, entry, 0)
+	return entry, complete && err == nil, err
 }
 
 // gcodeReplyCap bounds a reply-expected query (M114, version, $G, M503, …). The
@@ -2791,8 +2716,19 @@ func (s *Service) ResumeJob() (JobControlResult, error) {
 		if st.State != machine.Pause {
 			return fmt.Errorf("%w: machine state is %s, want Hold or Pause", ErrJobControlUnavailable, st.State)
 		}
-		if !pausedSpindleReady(st, s.ExecutionContext().Spindle) && !s.pausedProgramRestartsSpindle(st) {
-			return fmt.Errorf("%w: start the spindle and wait for measured RPM before resuming the paused job", ErrJobControlUnavailable)
+		if !pausedSpindleReady(st, s.ExecutionContext().Spindle) {
+			// A cached preview or a previously observed player can belong to
+			// another job. Confirm this exact paused program on the same lease.
+			var playback protocol.PlayStatus
+			if len(st.Progress) > 0 && supportsMachinePlayStatus(s.store.UISettings().Machine.Learned.Identity.Model) {
+				playback, err = c.QueryActivePlayback(activePlaybackTimeout)
+				if err != nil {
+					return fmt.Errorf("%w: could not verify the paused program: %w", ErrJobControlUnavailable, err)
+				}
+			}
+			if !s.pausedProgramRestartsSpindle(st, playback) {
+				return fmt.Errorf("%w: start the spindle and wait for measured RPM before resuming the paused job", ErrJobControlUnavailable)
+			}
 		}
 		s.gcodeLog.Append(gcodelog.DirSend, gcodelog.SourceAPI, "job resume (resume)")
 		out, err := s.sendOperatorConsole(c, "resume", client.GcodeOpts{ExpectReply: false, Cap: gcodeReplyCap})
@@ -2841,6 +2777,7 @@ func (s *Service) RunPausedJobCommand(req PausedJobCommandRequest) (PausedJobCom
 		case "start_spindle":
 			context := s.ExecutionContext().Spindle
 			direction := strings.ToUpper(strings.TrimSpace(req.Direction))
+			usingDefaults := direction == "" || req.SpeedRPM == nil
 			if direction == "" {
 				direction = context.Direction
 			}
@@ -2854,6 +2791,11 @@ func (s *Service) RunPausedJobCommand(req PausedJobCommandRequest) (PausedJobCom
 			}
 			if !finite(startedRPM) || startedRPM <= 0 || startedRPM > 13000 {
 				return fmt.Errorf("%w: spindle speed is unknown or outside 1-13000 rpm", ErrInvalidArgument)
+			}
+			if usingDefaults {
+				if err := s.verifyPausedSpindleDefaults(c, st, context); err != nil {
+					return err
+				}
 			}
 			res.Command = fmt.Sprintf("%s S%.0f", direction, startedRPM)
 			verified = func(status machine.Status) bool {
@@ -2920,6 +2862,37 @@ func (s *Service) RunPausedJobCommand(req PausedJobCommandRequest) (PausedJobCom
 	res.Context = s.ExecutionContext().Spindle
 	s.gcodeLog.Append(gcodelog.DirRecv, gcodelog.SourceAPI, res.Message)
 	return res, nil
+}
+
+// Verify the player on the same connection as the pending spindle command.
+// The observer may still be showing the preceding job or an older pause.
+func (s *Service) verifyPausedSpindleDefaults(c *client.Conn, st machine.Status, spindle store.ExecutionSpindleContext) error {
+	bound := spindleBoundToPlayer(spindle)
+	line := playerLine(st)
+	unavailable := fmt.Errorf("%w: cannot confirm the spindle settings for this paused program; specify direction and speed", ErrJobControlUnavailable)
+	if line == 0 || !supportsMachinePlayStatus(s.store.UISettings().Machine.Learned.Identity.Model) {
+		if bound {
+			return unavailable
+		}
+		return nil // directly observed command without an identified player
+	}
+	player, err := c.QueryActivePlayback(activePlaybackTimeout)
+	if err != nil {
+		return fmt.Errorf("%w: %w", unavailable, err)
+	}
+	if !bound && player.Path == "" {
+		return nil
+	}
+	if player.Path != "" {
+		player.Path, err = normalizeRemote(player.Path)
+		if err != nil {
+			return unavailable
+		}
+	}
+	if !spindleMatchesPlayer(spindle, player, line) {
+		return unavailable
+	}
+	return nil
 }
 
 func (s *Service) waitForMachineState(c *client.Conn, timeout time.Duration, wanted ...machine.State) (machine.Status, error) {
@@ -3800,6 +3773,8 @@ func (s *Service) Delete(remotePath string) error {
 	if err != nil {
 		return err
 	}
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
 	entry, ok := s.store.GetEntry(remote)
 	if !ok {
 		return ErrNotFound
@@ -3824,7 +3799,7 @@ func (s *Service) Delete(remotePath string) error {
 		if !discardedOK {
 			return ErrNotFound
 		}
-		if discarded.CachePath != "" {
+		if filepolicy.IsWithinDir(s.cacheDir, discarded.CachePath) {
 			os.Remove(discarded.CachePath)
 		}
 		return nil
@@ -3926,6 +3901,8 @@ func (s *Service) DiscardLocal(remotePath string) error {
 	if err != nil {
 		return err
 	}
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
 	entry, ok := s.store.GetEntry(remote)
 	if !ok {
 		return s.discardJobsWithoutEntry(remote)
@@ -3940,7 +3917,7 @@ func (s *Service) DiscardLocal(remotePath string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	if discarded.CachePath != "" {
+	if filepolicy.IsWithinDir(s.cacheDir, discarded.CachePath) {
 		os.Remove(discarded.CachePath)
 	}
 	return nil
@@ -3958,7 +3935,7 @@ func (s *Service) discardJobsWithoutEntry(remote string) error {
 		return ErrNotFound
 	}
 	for _, job := range discarded {
-		if job.CachePath != "" {
+		if filepolicy.IsWithinDir(s.cacheDir, job.CachePath) {
 			os.Remove(job.CachePath)
 		}
 	}
@@ -4018,9 +3995,14 @@ func (s *Service) Rename(fromPath, toPath string) error {
 	if err != nil {
 		return err
 	}
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
 	entry, ok := s.store.GetEntry(from)
 	if !ok {
 		return ErrNotFound
+	}
+	if entry.IncompleteUpload() {
+		return fmt.Errorf("%w: cannot rename an incomplete upload", ErrInvalidArgument)
 	}
 	if s.canRenameLocalUpload(from, entry) {
 		return s.renameLocalUpload(from, to, entry)
@@ -4033,31 +4015,11 @@ func (s *Service) canRenameLocalUpload(from string, entry store.Entry) bool {
 }
 
 func (s *Service) renameLocalUpload(from, to string, entry store.Entry) error {
-	s.commitMu.Lock()
-	defer s.commitMu.Unlock()
-
-	// Re-read under commitMu in case a concurrent upload/delete changed it while
-	// Rename was normalizing paths.
-	current, ok := s.store.GetEntry(from)
-	if !ok {
-		return ErrNotFound
-	}
-	if !s.canRenameLocalUpload(from, current) {
-		return s.enqueueRemoteRename(from, to)
-	}
-	entry = current
-
 	cachePath := s.cacheNameFor(to)
-	var replacement *cacheReplacement
-	if entry.CachePath != cachePath {
-		var err error
-		replacement, err = s.moveCacheFile(entry.CachePath, cachePath)
-		if err != nil {
-			return err
-		}
-		defer replacement.Rollback()
+	if err := s.linkCacheRevision(entry.CachePath, cachePath); err != nil {
+		return err
 	}
-
+	oldPath := entry.CachePath
 	entry.Path = to
 	entry.CachePath = cachePath
 	entry.CacheState = store.CacheReady
@@ -4084,12 +4046,38 @@ func (s *Service) renameLocalUpload(from, to string, entry store.Entry) error {
 		b.PutEntry(entry)
 		return nil
 	}); err != nil {
+		os.Remove(cachePath)
 		return err
 	}
-	if replacement != nil {
-		replacement.Commit()
-	}
+	os.Remove(oldPath)
 	return nil
+}
+
+// Retain the source until the catalog commit succeeds, even on filesystems
+// without hard links.
+func (s *Service) linkCacheRevision(source, target string) error {
+	if !filepolicy.IsWithinDir(s.cacheDir, source) {
+		return ErrNotCached
+	}
+	if err := os.Link(source, target); err == nil {
+		s.syncCacheDir()
+		return nil
+	}
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(s.cacheDir, "rename-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
+		return err
+	}
+	return s.installCacheFile(tmp, target)
 }
 
 func (s *Service) enqueueRemoteRename(from, to string) error {
@@ -4248,6 +4236,7 @@ func (s *Service) fetchToCache(remotePath string, requireIdle bool, expectedMD5 
 		return err
 	}
 	tmp := f.Name()
+	defer os.Remove(tmp)
 
 	var remoteMD5 string
 	derr := s.arb.WithMachine(requireIdle, func(c *client.Conn) error {
@@ -4255,9 +4244,10 @@ func (s *Service) fetchToCache(remotePath string, requireIdle bool, expectedMD5 
 		remoteMD5 = md5hex
 		return dErr
 	})
-	f.Close()
+	if closeErr := f.Close(); derr == nil {
+		derr = closeErr
+	}
 	if derr != nil {
-		os.Remove(tmp)
 		return derr
 	}
 
@@ -4267,39 +4257,39 @@ func (s *Service) fetchToCache(remotePath string, requireIdle bool, expectedMD5 
 	// than guessing from magic bytes.
 	raw, err := os.ReadFile(tmp)
 	if err != nil {
-		os.Remove(tmp)
 		return err
 	}
 	content := raw
-	if remoteMD5 != "" && md5hex(raw) != remoteMD5 {
-		var dec bytes.Buffer
-		if derr := quicklz.DecompressStream(&dec, raw); derr == nil && md5hex(dec.Bytes()) == remoteMD5 {
-			content = dec.Bytes()
-		}
-		// If decompression didn't help, fall through and store what we got;
-		// the size/MD5 will still be recorded from the actual content.
+	contentMD5 := md5hex(raw)
+	remoteMD5 = strings.Trim(remoteMD5, "\x00 \t\r\n")
+	if remoteMD5 == "" {
+		remoteMD5 = expectedMD5
 	}
-	contentMD5 := md5hex(content)
-	if expectedMD5 != "" && contentMD5 != strings.ToLower(expectedMD5) {
-		os.Remove(tmp)
+	if remoteMD5 != "" && !strings.EqualFold(contentMD5, remoteMD5) {
+		var dec bytes.Buffer
+		if err := quicklz.DecompressStream(&dec, raw); err != nil {
+			return fmt.Errorf("download %q: md5 mismatch and no valid QuickLZ sidecar: %w", remote, err)
+		}
+		content = dec.Bytes()
+		contentMD5 = md5hex(content)
+		if !strings.EqualFold(contentMD5, remoteMD5) {
+			return fmt.Errorf("download %q: decompressed md5 mismatch (got %s, want %s)", remote, contentMD5, remoteMD5)
+		}
+	}
+	if expectedMD5 != "" && !strings.EqualFold(contentMD5, expectedMD5) {
 		return fmt.Errorf("download %q: active playback md5 mismatch (got %s, want %s)", remote, contentMD5, expectedMD5)
 	}
 	// Write the final content atomically: stage to a sibling temp then rename,
 	// so a concurrent reader of cachePath never sees a partial file.
 	final, err := os.CreateTemp(s.cacheDir, "fetched-*.tmp")
 	if err != nil {
-		os.Remove(tmp)
 		return err
 	}
 	finalTmp := final.Name()
-	_, werr := final.Write(content)
-	if cerr := final.Close(); werr == nil {
-		werr = cerr
-	}
-	os.Remove(tmp)
-	if werr != nil {
-		os.Remove(finalTmp)
-		return werr
+	defer os.Remove(finalTmp)
+	if _, err := final.Write(content); err != nil {
+		final.Close()
+		return err
 	}
 
 	entry.CachePath = cachePath
@@ -4311,12 +4301,9 @@ func (s *Service) fetchToCache(remotePath string, requireIdle bool, expectedMD5 
 
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
-	replacement, err := s.replaceCacheFile(finalTmp, cachePath)
-	if err != nil {
-		os.Remove(finalTmp)
+	if err := s.installCacheFile(final, cachePath); err != nil {
 		return err
 	}
-	defer replacement.Rollback()
 	committed := false
 	if err := s.store.Batch(func(b *store.Batch) error {
 		current, ok := b.GetEntry(remote)
@@ -4327,12 +4314,12 @@ func (s *Service) fetchToCache(remotePath string, requireIdle bool, expectedMD5 
 		committed = true
 		return nil
 	}); err != nil {
+		os.Remove(cachePath)
 		return err
 	}
 	if !committed {
-		return nil
+		os.Remove(cachePath)
 	}
-	replacement.Commit()
 	return nil
 }
 

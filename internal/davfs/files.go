@@ -14,7 +14,6 @@ import (
 
 	"golang.org/x/net/webdav"
 
-	"github.com/uwin/cnc-proxy/internal/service"
 	"github.com/uwin/cnc-proxy/internal/store"
 )
 
@@ -139,21 +138,23 @@ func (d *dirFile) Readdir(count int) ([]os.FileInfo, error) {
 // deferred-sync behavior: the write completes locally and syncs to the machine
 // later. The WebDAV client sees an immediate success.
 type writeFile struct {
-	svc              *service.Service
-	name             string
-	tmp              *os.File
-	tmpPath          string
-	cr               *contentRange
-	movementDisarmer MovementDisarmer
-	closed           bool
+	fs       *FS
+	name     string
+	tmp      *os.File
+	tmpPath  string
+	ctx      context.Context
+	put      *putBody
+	writeErr error
+	closed   bool
 }
 
-func newWriteFile(svc *service.Service, name string, cr *contentRange, movementDisarmer MovementDisarmer) (*writeFile, error) {
+func newWriteFile(ctx context.Context, fs *FS, name string) (*writeFile, error) {
 	tmp, err := os.CreateTemp("", "davfs-upload-*")
 	if err != nil {
 		return nil, err
 	}
-	wf := &writeFile{svc: svc, name: name, tmp: tmp, tmpPath: tmp.Name(), cr: cr, movementDisarmer: movementDisarmer}
+	put, _ := ctx.Value(putBodyKey{}).(*putBody)
+	wf := &writeFile{ctx: ctx, fs: fs, name: name, tmp: tmp, tmpPath: tmp.Name(), put: put}
 	// A WebDAV client may abandon a write without calling Close (crash, dropped
 	// connection). A finalizer reclaims the temp file so they can't accumulate.
 	runtime.SetFinalizer(wf, func(f *writeFile) {
@@ -165,7 +166,14 @@ func newWriteFile(svc *service.Service, name string, cr *contentRange, movementD
 	return wf, nil
 }
 
-func (f *writeFile) Write(p []byte) (int, error) { return f.tmp.Write(p) }
+func (f *writeFile) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	n, err := f.tmp.Write(p)
+	f.writeErr = err
+	return n, err
+}
 
 func (f *writeFile) Read([]byte) (int, error) { return 0, os.ErrPermission }
 func (f *writeFile) Readdir(int) ([]os.FileInfo, error) {
@@ -217,16 +225,31 @@ func (f *writeFile) Close() error {
 	runtime.SetFinalizer(f, nil) // normal close handles cleanup; drop the finalizer
 	defer os.Remove(f.tmpPath)
 
+	if err := f.ctx.Err(); err != nil {
+		f.tmp.Close()
+		return err
+	}
+	if f.writeErr != nil {
+		f.tmp.Close()
+		return f.writeErr
+	}
+	if f.put != nil && !f.put.complete {
+		f.tmp.Close()
+		return io.ErrUnexpectedEOF
+	}
 	if _, err := f.tmp.Seek(0, io.SeekStart); err != nil {
 		f.tmp.Close()
 		return err
 	}
 	var upErr error
 	syncQueued := false
-	if f.cr != nil {
-		_, syncQueued, upErr = f.svc.UploadRange(f.name, f.cr.start, f.cr.end, f.cr.total, f.tmp)
+	if f.put != nil && f.put.part != nil {
+		cr := f.put.part
+		f.fs.rangeMu.Lock()
+		_, syncQueued, upErr = f.fs.svc.UploadRange(f.name, cr.start, cr.end, cr.total, f.tmp)
+		f.fs.rangeMu.Unlock()
 	} else {
-		_, upErr = f.svc.Upload(f.name, f.tmp)
+		_, upErr = f.fs.svc.Upload(f.name, f.tmp)
 		syncQueued = upErr == nil
 	}
 	closeErr := f.tmp.Close()
@@ -240,12 +263,12 @@ func (f *writeFile) Close() error {
 }
 
 func (f *writeFile) disarmMovement() {
-	if f.movementDisarmer == nil {
+	if f.fs.movementDisarmer == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := f.movementDisarmer.DisarmActive(ctx); err != nil {
+	if err := f.fs.movementDisarmer.DisarmActive(ctx); err != nil {
 		log.Printf("webdav: saved %s but could not disarm movement for sync: %v", f.name, err)
 	}
 }

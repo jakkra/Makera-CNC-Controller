@@ -61,6 +61,7 @@ type Entry struct {
 	Path           string          `json:"path"`
 	IsDir          bool            `json:"is_dir"`
 	Size           int64           `json:"size"`
+	RangeTotal     int64           `json:"range_total,omitempty"` // expected size of an incomplete WebDAV upload
 	MTime          time.Time       `json:"mtime"`
 	MD5            string          `json:"md5,omitempty"`        // content MD5 (uncompressed)
 	CachePath      string          `json:"cache_path,omitempty"` // local cache file, if held
@@ -69,6 +70,11 @@ type Entry struct {
 	Sync           SyncState       `json:"sync"`
 	Error          string          `json:"error,omitempty"` // detail when Sync == Error
 	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
+// IncompleteUpload also recognizes prefixes saved before RangeTotal was recorded.
+func (e Entry) IncompleteUpload() bool {
+	return e.RangeTotal > 0 || (e.Sync == LocalOnly && e.MD5 == "")
 }
 
 // JobKind is the type of a queued operation.
@@ -160,6 +166,11 @@ type ExecutionSpindleContext struct {
 	Stopped    bool      `json:"stopped"`
 	Source     string    `json:"source,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at,omitempty"`
+	// A program can change direction or speed between pauses. Keep its
+	// identity separate from Source, which M5 and status reports can update.
+	PlayerPath string `json:"player_path,omitempty"`
+	PlayerMD5  string `json:"player_md5,omitempty"`
+	PlayerLine int64  `json:"player_line,omitempty"`
 }
 
 // DashboardSettings stores named recording/dashboard layouts. A profile ID is

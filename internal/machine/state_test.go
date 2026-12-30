@@ -107,6 +107,22 @@ func TestParseStatusPayloadDuplicateFields(t *testing.T) {
 	}
 }
 
+func TestMalformedNumbersDoNotShiftStatusFields(t *testing.T) {
+	for _, coordinates := range []string{"1,2", "1,,3,4", ",2,3,4", "1,  ,3", "NaN,2,3", "1,+Inf,3", "1,2,-Inf"} {
+		st, ok := ParseStatusPayload("<Run|MPos:" + coordinates + "|WPos:" + coordinates + "|S:1,2,3>")
+		if !ok || st.State != Run || st.Spindle == nil || st.Fields["MPos"] != coordinates {
+			t.Fatalf("lost other status fields for %q: %+v", coordinates, st)
+		}
+		if st.MPos != nil || st.WPos != nil {
+			t.Errorf("accepted malformed position %q: MPos=%v WPos=%v", coordinates, st.MPos, st.WPos)
+		}
+	}
+	st, _ := ParseStatusPayload("<Idle|MPos:1,2,3|S:0,,100,1|P:NaN,50,5>")
+	if st.Spindle != nil || st.Progress != nil || st.MPos["z"] != 3 {
+		t.Fatalf("malformed numeric status: %+v", st)
+	}
+}
+
 func TestCanRunFileOps(t *testing.T) {
 	if !Idle.CanRunFileOps() {
 		t.Error("Idle should allow file ops")

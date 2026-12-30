@@ -118,15 +118,17 @@ func TestStaleReconcileResultDoesNotClobberReplacementUpload(t *testing.T) {
 	stale, _ := st.GetEntry(remote)
 
 	// This is the service.Upload commit that can happen while reconcile waits
-	// for a machine listing or md5sum response. The stable cache filename now
-	// contains the replacement content and the catalog records local intent.
+	// for a machine listing or md5sum response. The new revision must have
+	// its own immutable bytes while the old snapshot remains in flight.
 	replacement, err := svc.Upload(remote, bytes.NewReader(newContent))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replacement.CachePath != oldEntry.CachePath {
-		t.Fatalf("replacement cache path = %q, want stable %q", replacement.CachePath, oldEntry.CachePath)
+	if replacement.CachePath == oldEntry.CachePath {
+		t.Fatal("replacement reused the in-flight revision's cache file")
 	}
+	// Also exercise stale snapshots from catalogs with path-based names.
+	stale.CachePath = replacement.CachePath
 
 	remoteEntry := protocol.DirEntry{Name: "replaced.nc", Size: int64(len(oldContent)), MTime: time.Now()}
 	eng.markRemoteOnly(stale, remoteEntry, md5HexBytes(oldContent))
@@ -626,7 +628,7 @@ func TestListTreeRecurses(t *testing.T) {
 	uploadRaw(t, conn, "/sd/gcodes/top.nc", []byte("x"))
 	uploadRaw(t, conn, "/sd/gcodes/sub/nested.nc", []byte("yy"))
 
-	tree, err := listTree(conn, "/sd/gcodes", 4, testTimeout())
+	tree, err := listTree(conn, "/sd/gcodes", 4, testTimeout(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

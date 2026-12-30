@@ -3,17 +3,15 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"mime"
 	"net/http"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/uwin/cnc-proxy/internal/camera"
 )
-
-const cameraFrameLimit = 8 << 20
 
 // goproCameraSource offers the GoPro live view as a camera source. Like the
 // other sources it reports configuration, not liveness; Recording tells the
@@ -21,6 +19,7 @@ const cameraFrameLimit = 8 << 20
 type goproCameraSource struct {
 	Configured bool   `json:"configured"`
 	StreamURL  string `json:"stream_url,omitempty"`
+	FramesURL  string `json:"frames_url,omitempty"`
 	Mode       string `json:"mode,omitempty"`
 	Link       string `json:"link,omitempty"`
 	Recording  bool   `json:"recording"`
@@ -42,7 +41,7 @@ func (s *Server) getCameras(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.actionCam != nil && s.actionCamLive != nil {
 		snap := s.actionCam.Snapshot()
-		resp.GoPro = goproCameraSource{Configured: true, StreamURL: "/api/actioncam/live", Mode: "mjpeg", Link: snap.Link, LastError: snap.LastError}
+		resp.GoPro = goproCameraSource{Configured: true, StreamURL: "/api/actioncam/live", FramesURL: "/api/actioncam/live/ws", Mode: "mjpeg", Link: snap.Link, LastError: snap.LastError}
 		if snap.Camera != nil {
 			resp.GoPro.Recording = snap.Camera.Busy()
 		}
@@ -50,142 +49,97 @@ func (s *Server) getCameras(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// builtinCameraWS bridges the one fixed Z1 WebSocket JPEG source to a
-// same-origin client. Browser messages are deliberately consumed but never
-// forwarded upstream; the only upstream control strings are start_stream and
-// stop_stream owned by this server.
+// The dashboard needs individual frames to detect decoder errors and freezes.
+// Native MJPEG remains available to other clients on the original HTTP routes.
 func (s *Server) builtinCameraWS(w http.ResponseWriter, r *http.Request) {
-	var source string
-	if s.camera != nil {
-		source = s.camera.BuiltinWSURL()
-	}
-	if source == "" {
+	if !s.camera.Status().Builtin.Configured {
 		writeErr(w, http.StatusServiceUnavailable, "built-in camera is not configured")
 		return
 	}
-	upstream, _, err := websocket.Dial(r.Context(), source, &websocket.DialOptions{
-		CompressionMode: websocket.CompressionDisabled,
-	})
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "built-in camera is unavailable")
-		return
-	}
-	upstream.SetReadLimit(cameraFrameLimit)
-
-	downstream, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
-	if err != nil {
-		return
-	}
-	defer downstream.Close(websocket.StatusNormalClosure, "")
-	downstream.SetReadLimit(1024)
-
-	streamCtx, cancelStream := context.WithCancel(context.Background())
-	defer func() {
-		// Send stop while the upstream read is still valid. Cancelling a coder
-		// websocket read first closes the connection and loses this command.
-		stopCtx, cancelStop := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = upstream.Write(stopCtx, websocket.MessageText, []byte("stop_stream"))
-		cancelStop()
-		cancelStream()
-		_ = upstream.Close(websocket.StatusNormalClosure, "")
-	}()
-	startCtx, startCancel := context.WithTimeout(streamCtx, 2*time.Second)
-	err = upstream.Write(startCtx, websocket.MessageText, []byte("start_stream"))
-	startCancel()
-	if err != nil {
-		_ = downstream.Close(websocket.StatusInternalError, "camera start failed")
-		return
-	}
-
-	// A browser closing the downstream socket must stop the Z1 stream even if
-	// the upstream has not produced another JPEG yet. Incoming data is ignored
-	// rather than becoming an unreviewed control channel to the machine camera.
-	downstreamClosed := make(chan struct{})
-	go func() {
-		defer close(downstreamClosed)
-		for {
-			if _, _, err := downstream.Read(streamCtx); err != nil {
-				return
-			}
-		}
-	}()
-	type cameraFrame struct {
-		typ  websocket.MessageType
-		data []byte
-		err  error
-	}
-	frames := make(chan cameraFrame)
-	go func() {
-		for {
-			typ, data, err := upstream.Read(streamCtx)
-			select {
-			case frames <- cameraFrame{typ: typ, data: data, err: err}:
-			case <-streamCtx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-downstreamClosed:
-			return
-		case frame := <-frames:
-			if frame.err != nil {
-				return
-			}
-			writeCtx, writeCancel := context.WithTimeout(streamCtx, 5*time.Second)
-			err = downstream.Write(writeCtx, frame.typ, frame.data)
-			writeCancel()
-			if err != nil {
-				return
-			}
-		}
-	}
+	cameraSocket(w, r, s.camera.WatchBuiltin)
 }
 
-// externalCamera proxies a single operator-configured MJPEG or snapshot URL.
-// No query parameters, client headers, redirects, or arbitrary destinations
-// are accepted, which keeps the endpoint from becoming a browser SSRF relay.
-func (s *Server) externalCamera(w http.ResponseWriter, r *http.Request) {
-	if s.camera == nil {
+func (s *Server) externalCameraWS(w http.ResponseWriter, r *http.Request) {
+	if !s.camera.Status().External.Configured {
 		writeErr(w, http.StatusServiceUnavailable, "external camera is not configured")
 		return
 	}
-	resp, err := s.camera.ExternalResponse(r.Context())
-	if errors.Is(err, camera.ErrNotConfigured) {
-		writeErr(w, http.StatusServiceUnavailable, "external camera is not configured")
+	cameraSocket(w, r, s.camera.WatchExternal)
+}
+
+func (s *Server) actionCameraWS(w http.ResponseWriter, r *http.Request) {
+	if s.actionCam == nil || s.actionCamLive == nil {
+		writeErr(w, http.StatusServiceUnavailable, "GoPro live view is not configured")
 		return
 	}
+	cameraSocket(w, r, func(ctx context.Context, emit func(camera.Frame) error) error {
+		return s.actionCamLive.Watch(ctx, func(data []byte) error {
+			return emit(camera.Frame{Data: data, ContentType: "image/jpeg"})
+		})
+	})
+}
+
+func cameraSocket(w http.ResponseWriter, r *http.Request, watch func(context.Context, func(camera.Frame) error) error) {
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "external camera is unavailable")
 		return
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		writeErr(w, http.StatusBadGateway, "external camera returned an unsuccessful response")
+	defer ws.Close(websocket.StatusNormalClosure, "")
+	// No messages from the browser are forwarded to a camera.
+	ctx := ws.CloseRead(r.Context())
+	_ = watch(ctx, func(frame camera.Frame) error {
+		typ := websocket.MessageBinary
+		if frame.Text {
+			typ = websocket.MessageText
+		}
+		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return ws.Write(writeCtx, typ, frame.Data)
+	})
+}
+
+// Keep the existing MJPEG boundary for HTTP clients of both feeds.
+const liveBoundary = "sensei-gopro-frame"
+
+func writeCameraPart(w http.ResponseWriter, contentType string, data []byte) error {
+	if _, err := fmt.Fprintf(w, "--%s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n", liveBoundary, contentType, len(data)); err != nil {
+		return err
+	}
+	if _, err := w.Write(data); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, "\r\n"); err != nil {
+		return err
+	}
+	return http.NewResponseController(w).Flush()
+}
+
+func (s *Server) externalCamera(w http.ResponseWriter, r *http.Request) {
+	if !s.camera.Status().External.Configured {
+		writeErr(w, http.StatusServiceUnavailable, "external camera is not configured")
 		return
 	}
-	contentType, ok := allowedCameraContentType(resp.Header.Get("Content-Type"))
-	if !ok {
-		writeErr(w, http.StatusBadGateway, "external camera returned an unsupported content type")
-		return
+	started := false
+	rc := http.NewResponseController(w)
+	_ = s.camera.WatchExternal(r.Context(), func(frame camera.Frame) error {
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if !started {
+			started = true
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			if frame.Snapshot {
+				w.Header().Set("Content-Type", frame.ContentType)
+				w.Header().Set("Content-Length", strconv.Itoa(len(frame.Data)))
+				_, _ = w.Write(frame.Data)
+				return io.EOF
+			}
+			w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+liveBoundary)
+		}
+		return writeCameraPart(w, frame.ContentType, frame.Data)
+	})
+	if !started && r.Context().Err() == nil {
+		writeErr(w, http.StatusBadGateway, "external camera returned no usable image")
 	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if length := resp.Header.Get("Content-Length"); length != "" {
-		w.Header().Set("Content-Length", length)
-	}
-	w.WriteHeader(http.StatusOK)
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-	_, _ = io.Copy(w, resp.Body)
 }
 
 func (s *Server) externalCameraFocus(w http.ResponseWriter, r *http.Request) {
@@ -277,18 +231,4 @@ func (s *Server) setExternalCameraImage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, image)
-}
-
-func allowedCameraContentType(raw string) (string, bool) {
-	mediaType, params, err := mime.ParseMediaType(raw)
-	if err != nil {
-		return "", false
-	}
-	mediaType = strings.ToLower(mediaType)
-	switch mediaType {
-	case "image/jpeg", "image/png", "multipart/x-mixed-replace":
-		return mime.FormatMediaType(mediaType, params), true
-	default:
-		return "", false
-	}
 }

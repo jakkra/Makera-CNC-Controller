@@ -109,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/cameras", s.getCameras)
 	mux.HandleFunc("GET /api/camera/builtin/ws", s.builtinCameraWS)
 	mux.HandleFunc("GET /api/camera/external", s.externalCamera)
+	mux.HandleFunc("GET /api/camera/external/ws", s.externalCameraWS)
 	mux.HandleFunc("GET /api/camera/external/focus", s.externalCameraFocus)
 	mux.HandleFunc("PUT /api/camera/external/focus", s.setExternalCameraFocus)
 	mux.HandleFunc("GET /api/camera/external/image", s.externalCameraImage)
@@ -124,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/actioncam/resume", s.postActionCamResume)
 	mux.HandleFunc("GET /api/actioncam/preview", s.getActionCamPreview)
 	mux.HandleFunc("GET /api/actioncam/live", s.getActionCamLive)
+	mux.HandleFunc("GET /api/actioncam/live/ws", s.actionCameraWS)
 	mux.HandleFunc("GET /api/actioncam/media", s.getActionCamMedia)
 	mux.HandleFunc("POST /api/actioncam/media/delete", s.postActionCamMediaDelete)
 	mux.HandleFunc("GET /api/actioncam/media/{folder}/{name}", s.getActionCamMediaFile)
@@ -152,7 +154,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/gcode/active/segments", s.getActiveGcodeSegments)
 	mux.HandleFunc("GET /api/gcode/active/source", s.getActiveGcodeSource)
 	mux.HandleFunc("POST /api/gcode/active", s.selectActiveGcode)  // body: {path}
-	mux.HandleFunc("POST /api/gcode/active/run", s.runActiveGcode) // runs selected path
+	mux.HandleFunc("POST /api/gcode/active/run", s.runActiveGcode) // body: {path, md5, id}
 	mux.HandleFunc("POST /api/gcode/active/paused-command", s.runPausedJobCommand)
 	mux.HandleFunc("POST /api/tool/current", s.setCurrentTool)         // body: {tool_id}
 	mux.HandleFunc("POST /api/tool/change", s.changeTool)              // body: {tool_id}
@@ -709,7 +711,15 @@ func (s *Server) selectActiveGcode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runActiveGcode(w http.ResponseWriter, r *http.Request) {
-	res, err := s.svc.RunActiveGcode()
+	var revision service.UpcomingAction
+	if !s.decodeJSON(w, r, &revision) {
+		return
+	}
+	if revision.Path == "" || revision.MD5 == "" {
+		writeErr(w, http.StatusBadRequest, "path and md5 of the confirmed program are required")
+		return
+	}
+	res, err := s.svc.RunActiveGcodeRevision(revision)
 	if err != nil {
 		s.mapError(w, err)
 		return

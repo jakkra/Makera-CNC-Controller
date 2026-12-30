@@ -17,6 +17,18 @@ var ErrBusy = errors.New("relay: machine busy with controller transaction")
 // connection) is currently active.
 var ErrNoSession = errors.New("relay: no active controller session")
 
+// Only a forwarded transfer owns FILE_* replies from the machine. A controller
+// download may instead be served locally, or still be waiting behind an
+// injected transfer whose replies belong exclusively to the injector.
+type controllerTransfer uint8
+
+const (
+	transferNone controllerTransfer = iota
+	transferCached
+	transferHeld
+	transferForwarded
+)
+
 // mux owns the single machine-side transport during a controller session and
 // multiplexes two producers onto it: the controller (default) and an injected
 // proxy operation (upload, gcode) that briefly takes over.
@@ -58,9 +70,7 @@ type mux struct {
 	// lastStatus is the most recent STATUS_RES payload seen from the machine,
 	// used to answer controller polls during injection.
 	lastStatus []byte
-	// controllerMidXfer is true while the controller is inside a file transfer
-	// (FILE_START..FILE_END/CAN), during which injection must not begin.
-	controllerMidXfer bool
+	transfer   controllerTransfer
 
 	// testHookBeforeHeldFlush, when set (tests only), runs once per release just
 	// before the first batch of held controller frames is written to the
@@ -80,14 +90,16 @@ func (m *mux) noteControllerFrame(f protocol.Frame, raw []byte) (forward bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Track whether the controller is mid file-transfer, so AcquireInjection
-	// can refuse to interrupt it. The controller starts a transfer with
-	// FILE_START and ends it at FILE_END/CAN.
+	// Either peer can end a transfer. Reserve the window even when FILE_START
+	// must be held until the current injection releases.
 	switch f.Cmd {
 	case protocol.CmdFileStart:
-		m.controllerMidXfer = true
+		m.transfer = transferForwarded
+		if m.injecting {
+			m.transfer = transferHeld
+		}
 	case protocol.CmdFileEnd, protocol.CmdFileCancel:
-		m.controllerMidXfer = false
+		m.transfer = transferNone
 	}
 
 	if !m.injecting {
@@ -125,20 +137,20 @@ func (m *mux) cachedStatusFrame() []byte {
 func (m *mux) beginLocalControllerTransfer() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.controllerMidXfer {
+	if m.transfer != transferNone {
 		return false
 	}
 	if m.interactive {
 		m.abortInteractiveLocked()
 	}
-	m.controllerMidXfer = true
+	m.transfer = transferCached
 	return true
 }
 
 func (m *mux) finishLocalControllerTransfer() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.controllerMidXfer = false
+	m.transfer = transferNone
 }
 
 // writeControl writes a single realtime control character to the machine
@@ -155,11 +167,7 @@ func (m *mux) writeControl(c byte) error {
 // transfer. The caller MUST call the returned release func when done.
 func (m *mux) AcquireInjection() (*injectTransport, func(), error) {
 	m.mu.Lock()
-	if m.injecting {
-		m.mu.Unlock()
-		return nil, nil, ErrBusy
-	}
-	if m.controllerMidXfer {
+	if m.injecting || m.transfer != transferNone {
 		m.mu.Unlock()
 		return nil, nil, ErrBusy
 	}
@@ -184,11 +192,7 @@ func (m *mux) AcquireInjection() (*injectTransport, func(), error) {
 // forwarded to the controller. A controller non-status frame aborts the lease.
 func (m *mux) AcquireInteractive() (*injectTransport, <-chan struct{}, func(), error) {
 	m.mu.Lock()
-	if m.injecting {
-		m.mu.Unlock()
-		return nil, nil, nil, ErrBusy
-	}
-	if m.controllerMidXfer {
+	if m.injecting || m.transfer != transferNone {
 		m.mu.Unlock()
 		return nil, nil, nil, ErrBusy
 	}
@@ -243,6 +247,11 @@ func (m *mux) releaseInjection() {
 			}
 			return
 		}
+		// The controller may receive an immediate FILE_* response while
+		// these writes are still draining. Keep blocking new injections.
+		if m.transfer == transferHeld {
+			m.transfer = transferForwarded
+		}
 		m.mu.Unlock()
 
 		if firstFlush && m.testHookBeforeHeldFlush != nil {
@@ -263,6 +272,14 @@ func (m *mux) routeMachineFrame(f protocol.Frame) (forward bool) {
 	defer m.mu.Unlock()
 	if f.Cmd == protocol.CmdStatusRes {
 		m.lastStatus = append(m.lastStatus[:0], f.Data...)
+	}
+	if m.transfer == transferForwarded && f.Cmd >= protocol.CmdFileStart && f.Cmd <= protocol.CmdFileRetry {
+		// Firmware completes uploads with FILE_END and can reject either
+		// direction with FILE_CANCEL. No controller echo is required.
+		if f.Cmd == protocol.CmdFileEnd || f.Cmd == protocol.CmdFileCancel {
+			m.transfer = transferNone
+		}
+		return true
 	}
 	if !m.injecting {
 		return true

@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Server) getJogCapabilities(w http.ResponseWriter, r *http.Request) {
-	if s.jog == nil {
+	if s.readOnly || s.jog == nil {
 		writeJSON(w, http.StatusOK, jog.Capabilities{
 			Enabled:      false,
 			Axes:         []string{"x", "y", "z", "a"},
@@ -48,6 +48,11 @@ type jogClientMessage struct {
 }
 
 func (s *Server) jogWS(w http.ResponseWriter, r *http.Request) {
+	// A WebSocket upgrade is a GET, but the session accepts machine commands.
+	if s.readOnly {
+		writeErr(w, http.StatusForbidden, "Jogging is disabled in read-only observer mode")
+		return
+	}
 	if s.jog == nil {
 		writeErr(w, http.StatusServiceUnavailable, jog.CodeDisabled)
 		return

@@ -28,7 +28,7 @@ Den planerade första hårdvaran är en begagnad Surface Pro 5 med Ubuntu. Arkit
 | SAFE-001 | P0 | Delvis | Ett fysiskt nödstopp är den primära säkerhetsfunktionen. Kamera, notiser, Tailscale och mjukvaruknappen **Halt** får aldrig beskrivas som ersättning för ett hårdvarunödstopp. |
 | SAFE-002 | P0 | Delvis | En fjärransluten användare ska kunna skicka **Halt/Stop** med lägsta möjliga fördröjning. Kvittens ska skilja på “kommandot skickades” och “maskinen har bekräftat nytt tillstånd”. |
 | SAFE-003 | P0 | Delvis | Z1 får ha flera samtidiga transportanslutningar för observation och read-only-status, men rörelse, MDI, jobbstart och filtransfer ska ha en tydlig aktiv ägare åt gången. Proxy/session-arbiter ska hindra att Studio, kiosk, API och andra klienter blandar muterande transaktioner. |
-| SAFE-004 | P0 | Finns | Observerläge (`-api-read-only`) gör dashboarden strikt läsbar: servern avvisar alla muterande HTTP-metoder med 403 och UI:t döljer styrning, filåtgärder och jobbstyrning. Verifierat 2026-08-31 mot den lokala Z1-proxyn. |
+| SAFE-004 | P0 | Finns | Observerläge (`-api-read-only`) gör dashboarden strikt läsbar: API:t avvisar ändringar och jogganslutningar med 403. UI:t döljer styrning, filåtgärder och jobbstyrning. WebDAV har en separat lyssnare. Spärren för joggning täcks av regressionstest. |
 | SAFE-004 | P0 | Delvis | Filoperationer och jobbstarter ska faila stängt vid okänt eller gammalt maskintillstånd. Uppladdning till maskinen får bara ske när firmwaretillståndet är säkert, normalt `Idle`. |
 | SAFE-005 | P0 | Saknas | Fjärrstyrning ska kräva autentisering och normalt endast exponeras via det privata Tailscale-nätet, inte direkt på internet. |
 | SAFE-006 | P0 | Saknas | Ingen notis eller automation får automatiskt återuppta ett pausat jobb eller starta maskinrörelse. Resume, jogg och start kräver ett medvetet kommando i det autentiserade gränssnittet. |
@@ -144,8 +144,8 @@ Vår riktiga Fusion-arbetskopia är `dev-4_axis_fix`. Den skriver i nuläget `M6
 | CAM-001 | P1 | Delvis | Visa Z1:s inbyggda kamera och en extern kamera samtidigt, lokalt och på distans. Same-origin-bryggor och samtidig Overview-layout är implementerade; fysisk tvåkameraverifiering återstår. |
 | CAM-002 | P1 | Utred | Extern kamera ska i första hand vara en vanlig UVC USB-kamera med bra Linuxstöd; verifiera upplösning, fokus, montering och ljus. |
 | CAM-003 | P1 | Delvis | Kameraström ska fungera genom Tailscale utan publik portforwarding. Same-origin HTTP/WS-proxy är implementerad; verifiera slutlig Surface/Tailscale-installation. |
-| CAM-004 | P1 | Delvis | Kamera-widget visar ej konfigurerad/ansluter/live/offline och återansluter utan globala pop-ups; stale-tröskel och synlig senaste bildtid återstår. |
-| CAM-005 | P2 | Saknas | Snapshot, timelapse och valbar inspelning kopplad till jobbhistoriken. |
+| CAM-004 | P1 | Finns | Flera tittare delar samma kamerakälla. Live kräver en avkodad bild och, om uStreamer-status används, en bekräftad videosignal. Bildåldern visas. Efter åtta sekunder utan ny bild döljs bilden och klienten återansluter. Testat i Firefox med simulerad källa. Fysisk kontroll ingår i CAM-001. |
+| CAM-005 | P2 | Delvis | Ögonblicksbild och jobbautomatik för GoPro med timelapse eller video finns. Koppling mellan inspelningar och jobbhistorik återstår. |
 | CAM-006 | P2 | Saknas | Kameraoffline under aktiv körning kan utlösa mobilnotis. |
 
 ## Fjärråtkomst

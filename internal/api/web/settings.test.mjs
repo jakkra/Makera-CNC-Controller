@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createUISettingsFeature } from "./modules/ui-settings.js";
+import { createWorkMoveInteractions } from "./modules/work-move.js";
 import {
   createSettingsFeature,
   initializeResponsiveControlSections,
@@ -26,6 +28,50 @@ function documentFixture() {
   const get = (id) => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); };
   return { activeElement: null, getElementById: get, createElement: () => element(), nodes };
 }
+
+test("older saves cannot disable Safe Z while its focused switch shows enabled", async () => {
+  const documentRef = documentFixture();
+  const toggle = documentRef.getElementById("tap-safe-z-enabled");
+  documentRef.activeElement = toggle;
+  const state = { ui: normalizeUISettings({ machine: { safe_z_disabled: true } }) };
+  const writes = [];
+  let release;
+  const firstResponse = new Promise((resolve) => { release = resolve; });
+  const controls = createSettingsFeature({
+    documentRef, getUI: () => state.ui, setUI: (ui) => { state.ui = ui; },
+    queueSaveUISettings: () => settings.queueSaveUISettings(),
+    confirmRef: () => false,
+  });
+  const settings = createUISettingsFeature({
+    stateFacade: state, documentRef, normalizeUISettings, renderMachineSettings: controls.renderMachineSettings,
+    request: async (_url, { body }) => {
+      const sent = JSON.parse(body);
+      writes.push(sent.machine.safe_z_disabled);
+      if (writes.length === 1) await firstResponse;
+      return { json: async () => sent };
+    },
+  });
+  const first = settings.saveUISettings();
+  await Promise.resolve();
+  toggle.checked = true;
+  controls.updateSafeZToggle();
+  release();
+  await first;
+  assert.equal(toggle.checked, true);
+  assert.equal(state.ui.machine.safe_z_disabled, false);
+  const sent = [];
+  const moves = createWorkMoveInteractions({
+    documentRef, getMachineSettings: () => state.ui.machine, getJogArmed: () => true,
+    getJogLink: () => "online", sendJog: (target) => sent.push(target),
+  });
+  moves.sendTapMove({ x: 1, y: 2 });
+  assert.equal(sent[0].safe_z_enabled, true);
+  await settings.saveUISettings();
+  assert.deepEqual(writes, [true, false]);
+  toggle.checked = false;
+  controls.updateSafeZToggle();
+  assert.equal(toggle.checked, true, "cancelling disable restores the focused checkbox");
+});
 
 test("responsive control sections preserve mobile collapse and desktop defaults", () => {
   const ids = ["jog-settings-section", "move-to-work-section", "work-zero-section", "gamepad-section"];

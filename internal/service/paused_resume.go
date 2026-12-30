@@ -2,11 +2,13 @@ package service
 
 import (
 	"bufio"
+	"crypto/md5"
+	"encoding/hex"
 	"io"
-	"strconv"
 	"strings"
 
 	"github.com/uwin/cnc-proxy/internal/machine"
+	"github.com/uwin/cnc-proxy/internal/protocol"
 )
 
 // Program-authored pauses (M0/M1/M600) commonly sit before a tool change and
@@ -37,19 +39,16 @@ type pausedSpindleScanKey struct {
 // player's current paused line, starts the spindle before any feed motion.
 // Results are memoized per job/line/cache identity so per-status snapshots do
 // not reread the G-code.
-func (s *Service) pausedProgramRestartsSpindle(st machine.Status) bool {
-	if st.State != machine.Pause || len(st.Progress) == 0 || !finite(st.Progress[0]) {
+func (s *Service) pausedProgramRestartsSpindle(st machine.Status, playback protocol.PlayStatus) bool {
+	line := playerLine(st)
+	if st.State != machine.Pause || line == 0 || playback.Path == "" || playback.MD5 == "" {
 		return false
 	}
-	line := int64(st.Progress[0])
-	if line <= 0 {
+	path, err := normalizeRemote(playback.Path)
+	if err != nil {
 		return false
 	}
-	path := strings.TrimSpace(s.store.ActiveGcodePath())
-	if path == "" {
-		return false
-	}
-	key := pausedSpindleScanKey{path: path, line: line, source: s.attentionMarkerSource(path)}
+	key := pausedSpindleScanKey{path: path, line: line, source: playback.MD5}
 
 	s.pausedSpindleScanMu.Lock()
 	if s.pausedSpindleScanValid && s.pausedSpindleScanKey == key {
@@ -59,15 +58,23 @@ func (s *Service) pausedProgramRestartsSpindle(st machine.Status) bool {
 	}
 	s.pausedSpindleScanMu.Unlock()
 
-	result := false
-	if rc, _, err := s.ReadCache(path); err == nil {
-		result, err = programRestartsSpindleAfterPause(rc, line)
-		rc.Close()
-		if err != nil {
-			result = false
-		}
-	} else {
-		// Do not memoize a missing/validating cache; it may become readable.
+	// Verify the same open bytes that supplied the scan. A queued upload
+	// can already have replaced this path in the local catalog.
+	rc, entry, err := s.ReadCache(path)
+	if err != nil {
+		return false
+	}
+	defer rc.Close()
+	if !strings.EqualFold(entry.MD5, playback.MD5) {
+		return false
+	}
+	hash := md5.New()
+	source := io.TeeReader(rc, hash)
+	result, err := programRestartsSpindleAfterPause(source, line)
+	if err != nil {
+		return false
+	}
+	if _, err := io.Copy(io.Discard, source); err != nil || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), playback.MD5) {
 		return false
 	}
 
@@ -79,150 +86,97 @@ func (s *Service) pausedProgramRestartsSpindle(st machine.Status) bool {
 	return result
 }
 
-// programRestartsSpindleAfterPause scans forward from the pause near
-// pausedLine (1-based). It returns true only when M3/M4 appears before any
-// feed/probe motion, or when the program reaches another pause or its end
-// without moving at feed. Unknown modal motion is treated as feed.
+// A nearby M600 can explain the pause, but commands at or before the player's
+// line have already run. Only subsequent blocks can restart the spindle.
 func programRestartsSpindleAfterPause(r io.Reader, pausedLine int64) (bool, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 
-	windowStart := pausedLine - pausedScanLookback
-	windowEnd := pausedLine + 2
-	var window []string
-	var windowFirst int64
-	lineNo := int64(0)
-	for lineNo < windowEnd && scanner.Scan() {
-		lineNo++
-		if lineNo >= windowStart {
-			if window == nil {
-				windowFirst = lineNo
+	programPause := false
+	for line := int64(1); line <= pausedLine; line++ {
+		if !scanner.Scan() {
+			return false, scanner.Err()
+		}
+		if line < pausedLine-pausedScanLookback {
+			continue
+		}
+		text := strings.TrimSpace(stripGcodeComments(scanner.Text()))
+		if strings.HasPrefix(text, "/") || strings.ContainsAny(text, "#[]") {
+			// A skipped block cannot prove that the player paused here.
+			programPause = false
+			continue
+		}
+		for _, word := range parseGcodeWords(text) {
+			switch word.letter {
+			case 'M':
+				switch word.value {
+				case 0, 1, 600:
+					programPause = true
+				case 3, 4, 5, 98, 99:
+					programPause = false
+				}
+			case 'X', 'Y', 'Z', 'A', 'B', 'C', 'I', 'J', 'K':
+				programPause = false
 			}
-			window = append(window, scanner.Text())
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return false, err
-	}
-	if lineNo < pausedLine {
+	if !programPause {
 		return false, nil
 	}
 
-	// Start after the last pause code in the window; otherwise after the
-	// reported line itself.
-	startIdx := int(pausedLine - windowFirst + 1)
-	for i := len(window) - 1; i >= 0; i-- {
-		if gcodeLineIsPause(parseGcodeLineWords(window[i])) {
-			startIdx = i + 1
-			break
+	rapid := false
+	spindleStarted := false
+	speed := 0.0
+	for scanned := 0; scanned < pausedScanMaxLines; scanned++ {
+		if !scanner.Scan() {
+			return scanner.Err() == nil, scanner.Err()
 		}
-	}
-
-	feedModal := true // unknown modal motion is treated as feed
-	scanned := 0
-	visit := func(text string) (decided, result bool) {
-		scanned++
-		w := parseGcodeLineWords(text)
-		for _, m := range w.m {
-			switch m {
-			case 3, 4:
-				return true, true
-			case 0, 1, 2, 30, 600:
-				return true, true
+		line := strings.TrimSpace(stripGcodeComments(scanner.Text()))
+		if strings.HasPrefix(line, "/") || strings.ContainsAny(line, "#[]") {
+			return false, nil // optional blocks and expressions have no certain effect
+		}
+		block := parseGcodeWords(line)
+		spindle := spindleBlock(block)
+		if spindle.ambiguousSpeed {
+			return false, nil
+		}
+		readyBefore := spindleStarted && speed > 0 && finite(speed)
+		if spindle.hasSpeed {
+			speed = spindle.speed
+		}
+		axis, end := false, false
+		for _, word := range block {
+			switch word.letter {
+			case 'M':
+				switch word.value {
+				case 3, 4:
+					spindleStarted = true
+				case 5:
+					spindleStarted = false
+				case 0, 1, 2, 30, 600:
+					end = true
+				case 98, 99:
+					return false, nil
+				}
+			case 'G':
+				switch {
+				case word.value == 0:
+					rapid = true
+				case word.value == 65 || (word.value >= 38 && word.value < 39):
+					return false, nil
+				case word.value == 1 || word.value == 2 || word.value == 3 || (word.value >= 81 && word.value <= 89):
+					rapid = false
+				}
+			case 'X', 'Y', 'Z', 'A', 'B', 'C', 'I', 'J', 'K':
+				axis = true
 			}
 		}
-		for _, g := range w.g {
-			switch {
-			case g == 0:
-				feedModal = false
-			case g == 1 || g == 2 || g == 3:
-				feedModal = true
-			case g >= 38 && g < 39:
-				return true, false
-			}
+		if axis && !rapid {
+			return readyBefore && spindleStarted && speed > 0 && finite(speed), nil
 		}
-		if w.hasAxis && feedModal && !w.nonModalRapid {
-			return true, false
-		}
-		return false, false
-	}
-	for i := startIdx; i < len(window); i++ {
-		if decided, result := visit(window[i]); decided {
-			return result, nil
+		if end {
+			return true, nil
 		}
 	}
-	for scanned < pausedScanMaxLines && scanner.Scan() {
-		if decided, result := visit(scanner.Text()); decided {
-			return result, nil
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return false, err
-	}
-	// End of file without any feed move: nothing left to cut.
-	return scanned < pausedScanMaxLines, nil
-}
-
-type gcodeLineWords struct {
-	g       []float64
-	m       []int
-	hasAxis bool
-	// nonModalRapid is set for G28/G30/G53 lines that carry an explicit G0 or
-	// home move; G28/G30 always travel at rapid.
-	nonModalRapid bool
-}
-
-func gcodeLineIsPause(w gcodeLineWords) bool {
-	for _, m := range w.m {
-		if m == 0 || m == 1 || m == 600 {
-			return true
-		}
-	}
-	return false
-}
-
-func parseGcodeLineWords(line string) gcodeLineWords {
-	if i := strings.IndexAny(line, ";("); i >= 0 {
-		line = line[:i]
-	}
-	line = strings.ToUpper(line)
-	var w gcodeLineWords
-	for i := 0; i < len(line); {
-		letter := line[i]
-		if letter < 'A' || letter > 'Z' {
-			i++
-			continue
-		}
-		start := i + 1
-		i = start
-		for i < len(line) && line[i] == ' ' {
-			i++
-		}
-		numStart := i
-		if i < len(line) && (line[i] == '+' || line[i] == '-') {
-			i++
-		}
-		for i < len(line) && ((line[i] >= '0' && line[i] <= '9') || line[i] == '.') {
-			i++
-		}
-		if numStart == i {
-			continue
-		}
-		value, err := strconv.ParseFloat(line[numStart:i], 64)
-		if err != nil || !finite(value) {
-			continue
-		}
-		switch letter {
-		case 'G':
-			w.g = append(w.g, value)
-			if value == 28 || value == 30 {
-				w.nonModalRapid = true
-			}
-		case 'M':
-			w.m = append(w.m, int(value))
-		case 'X', 'Y', 'Z', 'A', 'B', 'C':
-			w.hasAxis = true
-		}
-	}
-	return w
+	return false, nil
 }

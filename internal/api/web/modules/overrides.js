@@ -65,16 +65,9 @@ export function mountOverrides({ document, request, getMachine, readOnly = () =>
     }
   }
 
-  // Feed is what the operator adjusts nearly always; Spindle is picked on
-  // demand and falls back to Feed after a quiet half minute.
+  // Keep the selected target stable through pointer and keyboard activation.
+  // A timeout between press and release could redirect a spindle change to feed.
   let kind = "feed";
-  let revert;
-  function choose(next) {
-    kind = KINDS[next] ? next : "feed";
-    clearTimeout(revert);
-    if (kind !== "feed") revert = setTimeout(() => { kind = "feed"; render(); }, 30000);
-    render();
-  }
 
   function render() {
     if (!root) return;
@@ -114,9 +107,12 @@ export function mountOverrides({ document, request, getMachine, readOnly = () =>
   root?.addEventListener?.("click", (event) => {
     const button = event.target?.closest?.("button");
     if (!button || button.disabled) return;
-    if (button.dataset.overrideKind) return choose(button.dataset.overrideKind);
+    if (button.dataset.overrideKind) {
+      kind = button.dataset.overrideKind;
+      render();
+      return;
+    }
     if (!button.closest(".override-buttons")) return;
-    if (kind !== "feed") choose(kind);
     if (button.dataset.overrideSet) return set(kind, Number(button.dataset.overrideSet));
     const delta = Number(button.dataset.overrideDelta);
     const reported = Number(KINDS[kind]?.reported(getMachine()));

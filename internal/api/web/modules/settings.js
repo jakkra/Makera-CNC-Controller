@@ -466,7 +466,20 @@ export function createSettingsFeature({
     clearControlDrafts(machineSettingIDs); (queueSaveUISettings || (() => {}))(); renderMachineSettings(); renderWorkArea();
   }
   function stepTapFeed(delta) { const input = document?.getElementById("tap-feed-mm-min"); if (!input || input.disabled) return; const current = local.ui.machine || defaultMachineSettings(); const bounds = feedBoundsFor(current); const next = clampNumber(finiteOr(input.value, current.tap_feed_mm_min) + delta, bounds.min, bounds.max); input.value = String(Math.round(next)); updateMachineSettings(); renderJog(); }
-  function updateSafeZToggle() { const current = local.ui.machine || defaultMachineSettings(); const nextEnabled = !!document?.getElementById("tap-safe-z-enabled")?.checked; if (!nextEnabled && !confirmRef("Disable safe Z before click-jog XY moves?")) { renderMachineSettings(); return; } setUI({ ...local.ui, machine: normalizeMachine({ ...current, safe_z_disabled: !nextEnabled }) }); setTapFeedback(nextEnabled ? "Safe Z before click-jog enabled." : "Safe Z before click-jog disabled.", nextEnabled ? "ok" : ""); (queueSaveUISettings || (() => {}))(); renderMachineSettings(); renderJog(); }
+  function updateSafeZToggle() {
+    const current = local.ui.machine || defaultMachineSettings();
+    const toggle = document.getElementById("tap-safe-z-enabled");
+    const nextEnabled = toggle.checked;
+    if (!nextEnabled && !confirmRef("Disable safe Z before click-jog XY moves?")) {
+      toggle.checked = !current.safe_z_disabled;
+      return;
+    }
+    setUI({ ...local.ui, machine: normalizeMachine({ ...current, safe_z_disabled: !nextEnabled }) });
+    setTapFeedback(nextEnabled ? "Safe Z before click-jog enabled." : "Safe Z before click-jog disabled.", nextEnabled ? "ok" : "");
+    queueSaveUISettings?.();
+    renderMachineSettings();
+    renderJog();
+  }
 
   function renderGamepadSettings() {
     const gp = local.ui.gamepad || defaultGamepadSettings();

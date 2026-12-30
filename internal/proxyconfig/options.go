@@ -10,6 +10,10 @@ import (
 	"github.com/uwin/cnc-proxy/internal/machinetransport"
 )
 
+// Shared with cmd/proxy so the tray preserves the deployed C920 device
+// when opening an existing configuration.
+const DefaultCameraDevice = "/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_46EAAC8F-video-index0"
+
 type OptionType string
 
 const (
@@ -45,6 +49,15 @@ func Options() []Option {
 		{Name: "camera-builtin-ws-url", Label: "Built-in Camera WebSocket URL", Type: OptionString, Default: "", Placeholder: "ws://192.168.1.42:82/ws_video"},
 		{Name: "camera-external-url", Label: "External Camera URL", Type: OptionString, Default: "", Placeholder: "http://camera.local/mjpeg or https://camera.example/snapshot.jpg"},
 		{Name: "camera-external-mode", Label: "External Camera Mode", Type: OptionString, Default: "mjpeg", Choices: []string{"mjpeg", "snapshot"}},
+		{Name: "camera-external-status-url", Label: "External Camera Status URL", Type: OptionString, Placeholder: "http://127.0.0.1:8081/state"},
+		{Name: "camera-external-device", Label: "External Camera V4L2 Device", Type: OptionString, Default: DefaultCameraDevice},
+		{Name: "gopro-enable", Label: "Enable GoPro", Type: OptionBool, Default: "false"},
+		{Name: "gopro-host", Label: "GoPro Host", Type: OptionString, Default: "10.5.5.9"},
+		{Name: "gopro-credentials-file", Label: "GoPro Credentials File", Type: OptionString},
+		{Name: "gopro-ble-wake-cmd", Label: "GoPro Bluetooth Wake Command", Type: OptionString},
+		{Name: "gopro-nm-connection", Label: "GoPro NetworkManager Connection", Type: OptionString, Default: "gopro-ap"},
+		{Name: "gopro-wifi-interface", Label: "GoPro Wi-Fi Interface", Type: OptionString},
+		{Name: "gopro-usb", Label: "Prefer GoPro USB", Type: OptionBool, Default: "true"},
 		{Name: "usb-device", Label: "USB Device", Type: OptionString, Default: "", Placeholder: "/dev/cu.usbserial-... or COM3"},
 		{Name: "usb-baud", Label: "USB Baud", Type: OptionInt, Default: "115200"},
 		{Name: "usb-reset-on-open", Label: "USB Reset On Open", Type: OptionBool, Default: "false"},
@@ -61,6 +74,7 @@ func Options() []Option {
 		{Name: "auth-token", Label: "HTTP Auth Token", Type: OptionString, Default: "", Secret: true},
 		{Name: "allow-insecure-http", Label: "Allow Insecure HTTP Bind", Type: OptionBool, Default: "false"},
 		{Name: "data-dir", Label: "Data Directory", Type: OptionString, Default: ""},
+		{Name: "api-read-only", Label: "Read-only API and Web UI", Type: OptionBool, Default: "false"},
 		{Name: "api-max-upload-mb", Label: "Max Upload MiB", Type: OptionInt64, Default: "512"},
 		{Name: "api-max-json-kb", Label: "Max JSON KiB", Type: OptionInt64, Default: "1024"},
 		{Name: "api-max-backup-mb", Label: "Max Backup MiB", Type: OptionInt64, Default: "64"},
@@ -68,6 +82,7 @@ func Options() []Option {
 		{Name: "jog-max-xy-mm-min", Label: "Max XY Jog mm/min", Type: OptionFloat, Default: trimFloat(jogDefaults.MaxXYMMMin)},
 		{Name: "jog-max-z-mm-min", Label: "Max Z Jog mm/min", Type: OptionFloat, Default: trimFloat(jogDefaults.MaxZMMMin)},
 		{Name: "jog-max-z-step-mm-min", Label: "Max Z Step mm/min", Type: OptionFloat, Default: trimFloat(jogDefaults.MaxZStepMMMin)},
+		{Name: "jog-z-step-mm-min", Label: "Default Z Step mm/min", Type: OptionFloat, Default: trimFloat(jogDefaults.ZStepMMMin)},
 		{Name: "jog-max-a-deg-min", Label: "Max A Jog deg/min", Type: OptionFloat, Default: trimFloat(jogDefaults.MaxADegMin)},
 		{Name: "jog-tick", Label: "Jog Tick", Type: OptionDuration, Default: jogDefaults.Tick.String()},
 		{Name: "jog-status-interval", Label: "Jog Status Interval", Type: OptionDuration, Default: jogDefaults.StatusInterval.String()},

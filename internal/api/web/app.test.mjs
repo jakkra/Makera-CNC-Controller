@@ -1340,12 +1340,9 @@ test("external camera focus controls expose auto/manual mode and a hardware-step
   assert.match(cameraModuleSource, /focus\.draftAbsolute/);
 });
 
-test("built-in camera keeps the previous frame until the replacement has loaded", () => {
-  assert.match(cameraModuleSource, /state\.cameras\.builtinObjectURLs\.add\(nextURL\);/);
-  assert.match(cameraModuleSource, /image\.onload = \(\) => \{/);
-  assert.match(cameraModuleSource, /if \(state\.cameras\.builtinObjectURL !== nextURL\) return;/);
-  assert.doesNotMatch(cameraModuleSource, /setTimeout\(\(\) => URL\.revokeObjectURL\?\.\(previousURL\), 1000\)/);
-});
+// Frame lifetime, decode and reconnection are exercised against the mounted
+// camera feature in camera-frames.test.mjs.
+
 
 test("empty G-code viewers do not repeatedly clear their WebGL scenes", () => {
   assert.match(gcodeModuleSource, /if \(dashboardGcodeView\.key \|\| dashboardGcodeView\.segments\.length\) clearDashboardGcodeScene\(\);/);
@@ -8089,9 +8086,14 @@ test("active job runner preserves pending, request, polling, and error behavior"
   const originalSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = (fn, delay) => { timers.push([fn, delay]); return 1; };
   try {
+    const active = { path: "/sd/gcodes/part.nc", entry: { md5: "rev1", upcoming: { id: 8 } }, runnable: true };
     const runner = mountActiveJobRunner({
-      request: async () => ({ json: async () => ({ message: "Run accepted", verified: true }) }),
-      getActiveGcode: () => ({ path: "/sd/gcodes/part.nc", runnable: true }),
+      request: async (url, options) => {
+        assert.equal(url, "/api/gcode/active/run");
+        assert.deepEqual(JSON.parse(options.body), { path: active.path, md5: "rev1", id: 8 });
+        return { json: async () => ({ message: "Run accepted", verified: true }) };
+      },
+      getActiveGcode: () => active,
       getActiveGcodePending: () => pending,
       setActiveGcodePending: (value) => { pending = value; log.push(["pending", value]); },
       machineActionState: () => "Idle",
@@ -8115,7 +8117,7 @@ test("active job runner preserves pending, request, polling, and error behavior"
 
     const failed = mountActiveJobRunner({
       request: async () => { throw new Error("offline"); },
-      getActiveGcode: () => ({ path: "/sd/gcodes/part.nc", runnable: true }),
+      getActiveGcode: () => active,
       getActiveGcodePending: () => "",
       setActiveGcodePending: (value) => { pending = value; },
       machineActionState: () => "Idle",

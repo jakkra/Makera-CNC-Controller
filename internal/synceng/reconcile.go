@@ -5,9 +5,11 @@ import (
 	"log"
 	"os"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/uwin/cnc-proxy/internal/client"
+	"github.com/uwin/cnc-proxy/internal/filepolicy"
 	"github.com/uwin/cnc-proxy/internal/protocol"
 	"github.com/uwin/cnc-proxy/internal/service"
 	"github.com/uwin/cnc-proxy/internal/session"
@@ -52,7 +54,18 @@ func (e *Engine) PrepareStartupCacheValidation() error {
 	if err := e.recoverInterruptedJobs(); err != nil {
 		return err
 	}
-	for _, existing := range e.store.ListEntries() {
+	// Older versions reused the source cache filename after a machine mv.
+	// A later write could then leave two entries pointing to different
+	// revisions of the same file. Preserve local intent and refetch settled
+	// aliases, even on models that only report the remote size.
+	entries := e.store.ListEntries()
+	cacheRefs := make(map[string]int)
+	for _, entry := range entries {
+		if entry.CachePath != "" {
+			cacheRefs[entry.CachePath]++
+		}
+	}
+	for _, existing := range entries {
 		if existing.IsDir {
 			if existing.CacheState != store.CacheNone || !existing.CacheCheckedAt.IsZero() {
 				existing.CacheState = store.CacheNone
@@ -66,7 +79,9 @@ func (e *Engine) PrepareStartupCacheValidation() error {
 		if existing.Sync == store.RemoteOnly {
 			changed := false
 			if existing.CachePath != "" {
-				_ = os.Remove(existing.CachePath)
+				if cacheRefs[existing.CachePath] == 1 && filepolicy.IsWithinDir(e.store.CacheDir(), existing.CachePath) {
+					_ = os.Remove(existing.CachePath)
+				}
 				existing.CachePath = ""
 				changed = true
 			}
@@ -102,7 +117,7 @@ func (e *Engine) PrepareStartupCacheValidation() error {
 			continue
 		}
 		if existing.Sync == store.Synced {
-			if _, err := os.Stat(existing.CachePath); os.IsNotExist(err) {
+			if _, err := os.Stat(existing.CachePath); os.IsNotExist(err) || cacheRefs[existing.CachePath] > 1 {
 				existing.CachePath = ""
 				existing.CacheState = store.CacheNone
 				existing.CacheCheckedAt = time.Time{}
@@ -162,7 +177,7 @@ func (e *Engine) ValidateStartupCache(maxDepth int) error {
 	results := map[string]cacheValidationResult{}
 	err := e.arb.WithMachine(true, func(c *client.Conn) error {
 		var lerr error
-		remote, lerr = listTree(c, service.GcodeRoot, maxDepth, e.opTimeout)
+		remote, lerr = listTree(c, service.GcodeRoot, maxDepth, e.opTimeout, candidates)
 		if lerr != nil {
 			return lerr
 		}
@@ -204,9 +219,14 @@ func (e *Engine) RunStartupCacheValidation(ctx context.Context, interval time.Du
 
 func (e *Engine) reconcile(maxDepth int, deep bool) error {
 	var remote map[string]protocol.DirEntry
+	var snapshot []store.Entry
 	err := e.arb.WithMachine(true, func(c *client.Conn) error {
 		var lerr error
-		remote, lerr = listTree(c, service.GcodeRoot, maxDepth, e.opTimeout)
+		// Compare against the catalog from the start of this transaction.
+		// A later transfer can finish between releasing the lease and applying
+		// this listing, and must not be pruned as missing.
+		snapshot = e.store.ListEntries()
+		remote, lerr = listTree(c, service.GcodeRoot, maxDepth, e.opTimeout, snapshot)
 		if lerr == nil && deep {
 			lerr = e.deepCheck(c, remote)
 		}
@@ -218,7 +238,7 @@ func (e *Engine) reconcile(maxDepth int, deep bool) error {
 
 	// Index existing catalog entries.
 	known := map[string]store.Entry{}
-	for _, en := range e.store.ListEntries() {
+	for _, en := range snapshot {
 		known[en.Path] = en
 	}
 
@@ -464,9 +484,20 @@ func syncStateFor(de protocol.DirEntry) store.SyncState {
 	return store.RemoteOnly
 }
 
-// listTree lists dir and its subdirectories up to maxDepth levels deep,
-// returning a map of machine-absolute path -> entry (both files and dirs).
-func listTree(c *client.Conn, root string, maxDepth int, timeout time.Duration) (map[string]protocol.DirEntry, error) {
+// maxDepth limits discovery. Follow only the ancestors of known files beyond
+// it, so a shallow sweep cannot mistake an unvisited file for a deletion.
+func listTree(c *client.Conn, root string, maxDepth int, timeout time.Duration, known []store.Entry) (map[string]protocol.DirEntry, error) {
+	tracked := make(map[string]bool)
+	parents := make(map[string]bool)
+	for _, entry := range known {
+		if !isSettled(entry.Sync) || !strings.HasPrefix(entry.Path, root+"/") {
+			continue
+		}
+		tracked[entry.Path] = true
+		for p := path.Dir(entry.Path); strings.HasPrefix(p, root+"/") && !parents[p]; p = path.Dir(p) {
+			parents[p] = true
+		}
+	}
 	out := map[string]protocol.DirEntry{}
 	type item struct {
 		dir   string
@@ -481,9 +512,14 @@ func listTree(c *client.Conn, root string, maxDepth int, timeout time.Duration) 
 			return nil, err
 		}
 		for _, de := range entries {
+			if de.Name == "" || de.Name == "." || de.Name == ".." || strings.ContainsAny(de.Name, "/\\") || filepolicy.IsJunk(de.Name) {
+				continue
+			}
 			full := path.Join(cur.dir, de.Name)
-			out[full] = de
-			if de.IsDir && cur.depth < maxDepth {
+			if cur.depth <= maxDepth || tracked[full] {
+				out[full] = de
+			}
+			if de.IsDir && (cur.depth < maxDepth || parents[full]) {
 				queue = append(queue, item{dir: full, depth: cur.depth + 1})
 			}
 		}

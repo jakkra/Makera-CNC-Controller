@@ -174,27 +174,30 @@ Then:
   - **Injecting gcode** works whether the proxy runs alone (owner mode) or with
     the official controller attached (relay mode — injected between the
     controller's transactions). Read-only queries (`M114`, `M115`, `version`,
-    `$G`, …) run any time; motion and other state-changing commands require the
-    machine to be Idle and return **503** while a program runs, so the proxy can
-    never disturb a controller-driven job. Realtime control (`hold`/`resume`/
-    `halt`) is out-of-band and always works, even mid-move — use `halt` as an
-    emergency stop.
+    `$G`, …) can run during a job. Other MDI requires a fresh Idle state or
+    an explicitly permitted command during Pause. While a program runs,
+    disallowed commands return **503**. Realtime `hold`, `resume` and `halt`
+    bypass the normal transaction queue. They still depend on the machine
+    connection. Keep the physical emergency stop accessible.
   - **Gamepad jogging** uses the firmware `$J` instant-jog command by default
-    for short server-generated XYZ deltas without touching modal distance state;
+    for short server-generated XYZ and A deltas without touching modal distance state;
     `-jog-motion=g53` keeps the older `G53 G0` machine-coordinate fallback. It
     requires the web UI to be armed and a held gamepad deadman button. In relay
     mode, jog motion is allowed only while the official controller is connected
     but the machine is freshly Idle or in a suspended job (`Pause`). During
     a suspended job, leaving Pause disarms movement. Spindle stop/start and job
     Resume finish and disarm manual movement first. Start the spindle separately
-    and wait for measured RPM before Resume restores the saved job position.
+    and wait for measured RPM before resuming an interrupted cut. See
+    [Starting uploaded programs](#starting-uploaded-programs) for setup pauses.
     Running controller jobs, file transfers,
     unknown/stale state, or controller traffic abort/reject jogging. Realtime
     `halt` remains out-of-band.
     WebSocket client messages are `arm`, `input`, `control`, and `disarm`:
     `{"type":"input","seq":2,"deadman":true,"axes":{"x":0,"y":0,"z":0},"slow":false}`.
-    Server messages are `hello`, `state`, `status`, `motion`, `ack`, and
-    `error`; stable error codes include `disabled`, `not_idle`, `busy`,
+    Server messages include `hello`, `state`, `status`, `motion`, `ack`,
+    `target_complete` and `error`. A target acknowledgement can include
+    `limited: true` when a soft limit changed the requested endpoint. Only
+    `target_complete` reports observed arrival. Stable error codes include `disabled`, `not_idle`, `busy`,
     `stale_status`, `bad_input`, `controller_waiting`, `machine_error`, and
     `unauthorized`. Jog motion is attributed as source `jog` in the gcode log
     at a rate-limited cadence so the operator can audit motion without flooding
@@ -232,10 +235,19 @@ password; default user `cnc`) or explicitly pass `-allow-insecure-http`.
 | `-tcp-port` | 2222 | port the relay listens on for the controller |
 | `-machine-transport` | `tcp` | machine-side transport: `tcp` or `usb` |
 | `-machine` | (discover) | fixed machine TCP `host:port`; empty = learn via UDP in TCP mode |
-| `-camera-builtin-ws-url` | auto from fixed `-machine` | Z1 camera WebSocket; normally `ws://<z1>:82/ws_video` |
+| `-machine-name` | (empty) | follow one exact TCP discovery name across IP changes, with `-machine` unset |
+| `-camera-builtin-ws-url` | auto from `-machine` or `-machine-name` | Z1 camera WebSocket; normally `ws://<z1>:82/ws_video` |
 | `-camera-external-url` | (empty) | fixed HTTP(S) MJPEG or snapshot URL for an external camera service |
 | `-camera-external-status-url` | (empty) | optional ustreamer `/state` URL; reports missing video even when the stream serves a fallback JPEG |
-| `-camera-external-mode` | `mjpeg` | `mjpeg` keeps one continuous stream; `snapshot` reloads a still image periodically |
+| `-camera-external-mode` | `mjpeg` | format hint for HTTP clients (`mjpeg` or `snapshot`). The shared producer detects the actual response type |
+| `-camera-external-device` | [Surface C920 by-id path](ops/systemd/user/proxy.env.example) | local V4L2 device for focus and image controls |
+| `-gopro-enable` | false | enable the HERO8 action camera integration |
+| `-gopro-host` | `10.5.5.9` | camera address on its Wi-Fi network |
+| `-gopro-credentials-file` | (empty) | file containing the BLE address on its first line |
+| `-gopro-ble-wake-cmd` | (empty) | optional external command for waking the access point |
+| `-gopro-nm-connection` | `gopro-ap` | NetworkManager connection for the camera |
+| `-gopro-wifi-interface` | (empty) | dedicated Wi-Fi interface |
+| `-gopro-usb` | true | prefer USB when the enabled camera responds there |
 | `-usb-device` | (empty) | USB/serial device for `-machine-transport=usb` |
 | `-usb-baud` | 115200 | USB serial baud rate |
 | `-usb-reset-on-open` | false | toggle DTR when opening the USB serial device |
@@ -245,6 +257,8 @@ password; default user `cnc`) or explicitly pass `-allow-insecure-http`.
 | `-name` | (empty) | advertised machine name; replaces the real name entirely |
 | `-name-suffix` | ` (proxy)` | suffix on the advertised machine name when `-name` is not set |
 | `-api-addr` | `127.0.0.1:8420` | HTTP API + web UI address |
+| `-api-allowed-hosts` | (empty) | comma-separated exact Host values for reverse proxies |
+| `-api-read-only` | false | disable API mutations and jog sessions, leaving the separate WebDAV listener unchanged |
 | `-dav-addr` | `127.0.0.1:8421` | WebDAV server address |
 | `-auth-user` | `cnc` | HTTP Basic Auth username for API/WebDAV when `-auth-token` is set |
 | `-auth-token` | (empty) | HTTP Basic Auth token/password for API/WebDAV |
@@ -254,12 +268,14 @@ password; default user `cnc`) or explicitly pass `-allow-insecure-http`.
 | `-api-max-json-kb` | 1024 | maximum JSON request body size for API mutations |
 | `-api-max-backup-mb` | 64 | maximum backup import request body size |
 | `-jog-enabled` | true | enable low-latency gamepad jogging API/UI |
-| `-jog-max-xy-mm-min` | 1200 | maximum XY jog speed in mm/min |
-| `-jog-max-z-mm-min` | 300 | maximum continuous Z jog speed and default Z step speed in mm/min |
-| `-jog-max-z-step-mm-min` | 900 | maximum feed for explicit Z steps using instant jog, in mm/min |
-| `-jog-tick` | 50ms | gamepad jog motion tick interval |
+| `-jog-max-xy-mm-min` | 3000 | maximum XY jog speed in mm/min |
+| `-jog-max-z-mm-min` | 600 | maximum continuous Z jog speed in mm/min |
+| `-jog-max-z-step-mm-min` | 2000 | maximum feed for explicit Z steps using instant jog, in mm/min |
+| `-jog-z-step-mm-min` | 1500 | default Z step feed in mm/min |
+| `-jog-max-a-deg-min` | 3600 | maximum rotary jog speed in degrees/min |
+| `-jog-tick` | 20ms | gamepad jog motion tick interval |
 | `-jog-status-interval` | 100ms | status polling interval while a jog lease is armed |
-| `-jog-deadman-timeout` | 150ms | maximum age of held-deadman input before motion stops |
+| `-jog-deadman-timeout` | 300ms | maximum age of held-deadman input before motion stops |
 | `-jog-motion` | instant | gamepad jog motion primitive: `instant` (`$J`) or `g53` |
 | `-notify-ntfy-url` | (empty) | complete ntfy topic URL; empty disables mobile notifications |
 | `-notify-ntfy-token` | (empty) | optional bearer token for a protected ntfy topic |
@@ -270,18 +286,38 @@ password; default user `cnc`) or explicitly pass `-allow-insecure-http`.
 (`-no-advertise` still exists as a deprecated no-op so older invocations don't
 break; advertising is now opt-in via `-advertise`.)
 
-The dashboard consumes both cameras through same-origin proxy routes, so a
-Tailscale/HTTPS client never has to reach a workshop-LAN camera directly. The
-built-in Z1 source is derived automatically when `-machine` is fixed. A UVC
-camera still needs a local Linux streaming service (for example an MJPEG URL),
-whose fixed URL is supplied with `-camera-external-url`. Camera connections are
-opened only while the Overview is visible; unavailable sources stay inline as
-honest offline/unconfigured states instead of producing global error pop-ups.
-
 Every flag can also be set through the environment as `CNC_<NAME>` with `-`
 mapped to `_` (e.g. `CNC_MACHINE=192.168.1.42:2222`, `CNC_NAME="Shop CNC"`,
 `CNC_AUTH_TOKEN=...`, `CNC_ADVERTISE=true`). Explicit command-line flags win
 over the environment.
+
+### Camera setup and live status
+
+The dashboard uses same-origin URLs through the proxy. The built-in Z1 feed
+uses the configured machine host, a named discovery target or an explicit
+`-camera-builtin-ws-url`. For a USB webcam, run a local streamer. The
+[Surface service example](ops/systemd/README.md) uses these settings.
+
+```sh
+CNC_CAMERA_EXTERNAL_URL=http://127.0.0.1:8081/stream
+CNC_CAMERA_EXTERNAL_STATUS_URL=http://127.0.0.1:8081/state
+CNC_CAMERA_EXTERNAL_MODE=mjpeg
+```
+
+**Configure the status URL when using uStreamer.** A disconnected camera can
+still produce a decodable placeholder. The dashboard checks `source.online`
+through `/state` and shows **Offline** on a negative result or **Unknown**
+when it cannot verify the signal. Without that URL, only arrival and decoding
+can be checked. Repeated copies of a valid image can look like a healthy feed.
+
+Each source shares one upstream session across viewers. Slow viewers skip
+frames. The dashboard labels a feed **Live** only after decoding an image.
+After eight seconds without another decoded frame it hides the picture,
+marks it **Stale** and reconnects. Switching away from Overview releases
+that viewer. The Z1 and USB producers stop when the last viewer leaves.
+The GoPro uses its own shared decoder with a short idle timeout. Its preview
+pauses during capture. See [Recording dashboard](docs/recording-dashboard.md)
+for individual stream URLs and OBS setup.
 
 ### Mobile attention notifications (ntfy)
 
@@ -492,8 +528,16 @@ those ports on the LAN requires keeping `CNC_AUTH_TOKEN` set.
 
 Each file carries a sync state shown in the web UI: `synced`, `pending_upload`,
 `uploading`, `pending_delete`, `deleting`, `pending_rename`, `remote_only`,
-`error`. A write lands as `pending_upload` and becomes `synced` once the machine
-confirms the MD5.
+`error` and `local_only`. A completed write lands as `pending_upload` and
+becomes `synced` after the transfer succeeds. Each revision has its own cache
+file, so reusing a renamed path cannot change the renamed file’s contents.
+
+For WebDAV, a failed or truncated PUT never queues its partial body.
+A `Content-Range` starting at byte zero starts a new revision. Send contiguous
+ranges with the same total length, using one writer per path. The protocol
+cannot distinguish two writers using the same path and total length.
+Prefixes stay `local_only` until the last byte arrives. COPY, MOVE and rename
+reject incomplete sources before replacing the destination.
 
 ## Security, diagnostics, and maintenance
 
@@ -516,7 +560,8 @@ confirms the MD5.
 ## Test
 
 ```sh
-go test -mod=mod ./...
+go test -mod=mod -race ./...
+node --test internal/api/web/
 ```
 
 The `internal/carveratest` fake machine emulates the firmware's framed protocol
@@ -535,16 +580,25 @@ CGO_ENABLED=1 go test -mod=mod -tags cgo_compat ./internal/quicklz/
 
 - **Download-on-demand:** reading a `remote_only` file (known on the machine but
   not cached) fetches it through the arbiter and caches it. If the machine sent
-  a compressed `.lz` sidecar, it is decompressed transparently (detected by
-  comparing against the machine-reported uncompressed MD5).
+  a compressed `.lz` sidecar, it is decompressed transparently. When a transfer
+  supplies an MD5, only matching uncompressed bytes can enter the cache.
 - **Reconcile sweep:** every 30s in owner mode while idle, the engine walks the
   machine's gcode tree and folds in files added/removed out-of-band (e.g. by the
   controller), without disturbing in-flight local changes. A slower deep
-  reconcile periodically uses `md5sum` on cached synced files to catch same-size
-  out-of-band edits.
+  reconcile checks same-size changes via `md5sum` on supported machines.
+  The discovery depth limits new entries. Previously tracked files deeper
+  in the tree are still checked, including during startup validation.
+  Z1 firmware 1.1.2 lacks that query. Its active-player path and MD5 can
+  invalidate a conflicting cached revision once playback is observed.
+  Same-size external edits can therefore go undetected before a start.
+  When a new local revision is waiting for the same path, its toolpath is
+  withheld from the running job until playback and local content agree.
 - **Upload compression:** uploads larger than 4 KB are QuickLZ-compressed when
   the firmware advertises `.lz` support (`ftype`), cutting transfer size. The
-  MD5 sent and verified is always of the uncompressed content.
+  proxy verifies the size and MD5 of the uncompressed cache bytes against
+  the queued revision before transferring either format. A damaged revision
+  fails without sending its file data. Z1 skips the unsupported post-upload
+  console checksum request.
 
 ## Status & limitations
 
@@ -597,6 +651,13 @@ operations sort first, then uploads with equal or unspecified order follow
 arrival order. Replacing a file replaces its list entry. Remove takes it
 off the list and leaves the file on the machine.
 
+**API change for Active Job clients.** Send the preview’s `path`, `entry.md5`
+and `entry.upcoming.id` (zero if absent) as JSON fields `path`, `md5` and `id`
+to `POST /api/gcode/active/run`. Empty requests and stale confirmations are
+rejected. If another tab changes the selection or replaces the file, reload
+and review the preview before starting. This check covers the local catalog
+revision. It cannot certify an unobserved out-of-band machine edit.
+
 Controller tabs show machine-transfer progress in the bottom bar. After a
 program transfers, a fresh Idle machine can offer **Start job** for 30
 seconds. Dismiss closes the prompt in that tab. Expiry leaves the program
@@ -605,3 +666,11 @@ the play command. For a job with a cached preview and reported playback
 line, Active Job also shows the next programmed tool change and its estimated
 remaining motion time at the current feed override. Pauses and manual setup
 time are outside the estimate.
+
+For a paused cut, **Resume** requires a measured spindle speed of at least
+90% of the target including override. A stopped-spindle setup pause can resume
+when the current player path and digest match the cached program and the
+reported line identifies a programmed pause (`M0`, `M1` or `M600`). The
+remaining code must start the spindle at a positive speed before the next
+feed or finish without another feed. An unverified preview cannot grant this
+exception. Laser mode and realtime Hold use separate rules.

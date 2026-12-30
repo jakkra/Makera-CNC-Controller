@@ -34,6 +34,10 @@ func newCameraTestServer(t *testing.T, manager *camera.Manager) *httptest.Server
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(svc.Close)
+	if manager != nil {
+		t.Cleanup(manager.Close)
+	}
 	srv := httptest.NewServer(NewWithOptions(svc, Options{Camera: manager}).Handler())
 	t.Cleanup(srv.Close)
 	return srv

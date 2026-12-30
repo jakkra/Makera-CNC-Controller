@@ -328,6 +328,18 @@ func TestRelayControlAllowedDuringControllerFileTransfer(t *testing.T) {
 	t.Fatalf("machine frames did not include controls and file frames: %s", frameSummary(m.recvFrames()))
 }
 
+func TestMachineTerminalCannotReleaseCachedControllerDownload(t *testing.T) {
+	m := newMux(nil)
+	if !m.beginLocalControllerTransfer() {
+		t.Fatal("could not start cached download")
+	}
+	m.routeMachineFrame(protocol.Frame{Cmd: protocol.CmdFileEnd})
+	if _, _, err := m.AcquireInjection(); err != ErrBusy {
+		t.Fatalf("injection during cached download: %v", err)
+	}
+	m.finishLocalControllerTransfer()
+}
+
 func TestInteractiveLeaseDivertsStatusFromController(t *testing.T) {
 	m := newFrameMachine(t)
 	m.onFrame = func(c net.Conn, f protocol.Frame) {
@@ -448,6 +460,11 @@ func TestReleaseFlushesHeldFramesBeforeResumingController(t *testing.T) {
 	}
 	mx := currentMux(t, srv)
 	waitForHeldFrame(t, mx, protocol.CmdFileStart)
+	// This terminal frame belongs to the injector. The controller's
+	// FILE_START has not reached the machine yet.
+	if mx.routeMachineFrame(protocol.Frame{Cmd: protocol.CmdFileEnd}) {
+		t.Fatal("injected FILE_END leaked to the controller")
+	}
 
 	// At the exact moment release starts flushing held frames, the controller
 	// sends the transfer's next frame. The hook waits until the pump has
@@ -492,6 +509,13 @@ func TestReleaseFlushesHeldFramesBeforeResumingController(t *testing.T) {
 	if start > data {
 		t.Fatalf("held FILE_START reached the machine AFTER the later FILE_DATA; frames: %s", frameSummary(frames))
 	}
+	if _, _, err := srv.AcquireMachine(); err != ErrBusy {
+		t.Fatalf("injection during forwarded controller transfer: %v", err)
+	}
+	if !mx.routeMachineFrame(protocol.Frame{Cmd: protocol.CmdFileCancel}) {
+		t.Fatal("controller did not receive the machine's cancellation")
+	}
+	checkTransferReleased(t, srv)
 }
 
 // TestManagedInjectionDoesNotDropListingFrames verifies the F9 contract: a

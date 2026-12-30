@@ -138,6 +138,10 @@ func (s *Service) RemoveUpcoming(action UpcomingAction) error {
 }
 
 func (s *Service) StartUpcoming(action UpcomingAction) (MachineActionResult, error) {
+	return s.startUpcoming(action, false)
+}
+
+func (s *Service) startUpcoming(action UpcomingAction, requireSelection bool) (MachineActionResult, error) {
 	result := MachineActionResult{Action: "run_gcode", Path: action.Path}
 	err := s.arb.WithMachine(true, func(c *client.Conn) error {
 		st, err := s.queryRecoveryStatus(c)
@@ -162,6 +166,11 @@ func (s *Service) StartUpcoming(action UpcomingAction) (MachineActionResult, err
 		}
 		// Claim the specific revision durably before issuing play, including when the
 		// outcome of the write is ambiguous. Another tab cannot replay the claim.
+		if requireSelection {
+			if _, err := s.confirmedActiveEntry(action); err != nil {
+				return err
+			}
+		}
 		if err := s.consumeUpcoming(action, true); err != nil {
 			return err
 		}

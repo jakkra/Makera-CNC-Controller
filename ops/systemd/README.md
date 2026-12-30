@@ -29,25 +29,35 @@ The camera and kiosk stay running during a proxy update.
 
 ## Camera resolution and focus
 
-The bundled C920 unit captures 1920×1080 MJPEG at 15 fps. It disables
-continuous autofocus at startup and uses a fixed focus value of 5. uStreamer
-exposes image controls, but not autofocus controls; the Overview camera toolbar
-provides Auto/Manual focus controls when the proxy can access the device.
-Because the proxy runs as the desktop user, that user must be a member of the
-`video` group for the controls to work (one-time setup: `sudo usermod -aG video
-jakkra`, then start a new login session).
-Inspect the camera's V4L2
-controls with:
+The bundled C920 unit requests 1920×1080 MJPEG at 15 fps. It starts even
+if the camera is absent at boot so the streamer can wait for a later USB
+connection. Keep both URLs in the private proxy environment.
+
+```sh
+CNC_CAMERA_EXTERNAL_URL=http://127.0.0.1:8081/stream
+CNC_CAMERA_EXTERNAL_STATUS_URL=http://127.0.0.1:8081/state
+CNC_CAMERA_EXTERNAL_MODE=mjpeg
+CNC_CAMERA_EXTERNAL_DEVICE=/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_46EAAC8F-video-index0
+```
+
+The status endpoint distinguishes real video from a fallback JPEG. On an
+existing installation, merge the status URL into the private environment and
+update the installed streamer unit separately. The proxy release script leaves
+both files untouched. Remove old startup commands that force focus to 5.
+Schedule unit reloads and service restarts while the machine is idle.
+
+The proxy checks V4L2 readback and saves the chosen settings in
+`camera-settings.json` in its data directory. It reapplies saved settings
+at startup and on detected device reconnect. Set the same stable device
+path in the streamer unit and proxy environment. The proxy user needs access
+to that device through the `video` group and `v4l2-ctl` on PATH. Inspect
+the camera controls with this command.
 
 ```sh
 v4l2-ctl -d /dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_46EAAC8F-video-index0 --list-ctrls-menus
 ```
 
 For this C920, `focus_automatic_continuous` is the autofocus switch and
-`focus_absolute` accepts values from 0 to 250 in steps of 5. Autofocus can be
-disabled and a fixed focus selected:
-
-```sh
-v4l2-ctl -d /dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_46EAAC8F-video-index0 --set-ctrl=focus_automatic_continuous=0
-v4l2-ctl -d /dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_46EAAC8F-video-index0 --set-ctrl=focus_absolute=<value>
-```
+`focus_absolute` accepts values from 0 to 250 in steps of 5. Use Overview
+to save a focus setting.
+Direct `v4l2-ctl` adjustments only change the current device state.

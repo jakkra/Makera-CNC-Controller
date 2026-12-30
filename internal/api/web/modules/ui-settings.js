@@ -20,11 +20,15 @@ export function createUISettingsFeature({
 } = {}) {
   if (!stateFacade) throw new TypeError("stateFacade is required");
   const state = stateFacade;
+  let revision = 0;
+  let saves = Promise.resolve();
 
   async function loadUISettings() {
+    const requested = revision;
     try {
       const response = await request("/api/ui/settings");
-      applyUISettings(await response.json());
+      const settings = await response.json();
+      if (requested === revision) applyUISettings(settings);
       clearConnectivityIssue("ui-settings");
     } catch (error) {
       setConnectivityIssue("ui-settings", "UI settings unavailable: " + error.message);
@@ -83,20 +87,32 @@ export function createUISettingsFeature({
   }
 
   function queueSaveUISettings() {
+    // Invalidate older responses as soon as the draft changes, including
+    // the debounce window before its PUT. Motion reads state.ui directly.
+    revision++;
     clearTimeout(state.settingsSaveTimer);
     state.settingsSaveTimer = setTimeout(saveUISettings, 250);
   }
 
-  async function saveUISettings(options = {}) {
+  function saveUISettings(options = {}) {
     clearTimeout(state.settingsSaveTimer);
     state.settingsSaveTimer = null;
+    const requested = ++revision;
+    const body = JSON.stringify(state.ui);
+    // PUT replaces the complete settings document. Send snapshots in edit order.
+    saves = saves.then(() => persistSettings(requested, body, options));
+    return saves;
+  }
+
+  async function persistSettings(requested, body, options) {
     try {
       const response = await request("/api/ui/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(state.ui),
+        body,
       });
-      applyUISettings(await response.json());
+      const settings = await response.json();
+      if (requested === revision) applyUISettings(settings);
       if (options.successMessage) setNotice(options.successMessage, "ok", "ui-settings-save");
       else clearNotice("ui-settings-save");
       return true;

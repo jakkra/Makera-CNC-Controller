@@ -187,12 +187,92 @@ func TestStepAndTargetJogClampToSoftLimit(t *testing.T) {
 	drainUntil(t, s, "status")
 	s.Target(3, machine.AxisValues{"x": 25, "y": -25}, 600, false, 0)
 	targetAck := drainUntil(t, s, "ack")
-	if targetAck.Target["x"] != 1 || targetAck.Target["y"] != -10 {
+	if !targetAck.Limited || targetAck.Target["x"] != 1 || targetAck.Target["y"] != -10 {
 		t.Fatalf("target ack = %+v, want clamped X/Y limits", targetAck.Target)
 	}
 	waitForGcodeCount(t, fm, 2)
 	if got := fm.Gcodes()[1]; strings.Contains(got, "X") || !strings.Contains(got, "Y-10.0000") {
 		t.Fatalf("target command = %q, want only clamped Y delta", got)
+	}
+	if err := s.applyStatusPayload("<Idle|MPos:1,-10,0|WPos:1,-10,0>"); err != nil {
+		t.Fatal(err)
+	}
+	if ev := drainUntil(t, s, "target_complete"); ev.Seq != 3 || !ev.Limited || ev.Target["y"] != -10 {
+		t.Fatalf("completion did not report the travel limit: %+v", ev)
+	}
+}
+
+func TestStepAndTapKeepPlannedEndpointWhileMachineStillRunning(t *testing.T) {
+	mgr, fm, cleanup := newJogManager(t)
+	defer cleanup()
+	clock := newManualClock(time.Now())
+	mgr.now = clock.Now
+	mgr.cfg.Tick = time.Hour
+	mgr.cfg.StatusInterval = time.Hour
+	mgr.cfg.SoftLimits = func() SoftLimits {
+		return SoftLimits{Enabled: true, XMin: -10, XMax: 1}
+	}
+	s, err := mgr.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	drainUntil(t, s, "hello")
+	s.Arm(1)
+	drainUntil(t, s, "ack")
+	s.Step(2, "x", 1)
+	drainUntil(t, s, "ack")
+	waitForGcodeCount(t, fm, 1)
+
+	// Physical motion is behind the nominal duration. X=1 is already
+	// queued, so neither a new tap nor an extra +0.4 mm may be sent.
+	s.mu.Lock()
+	clock.Set(s.queuedUntil.Add(time.Millisecond))
+	s.mu.Unlock()
+	if err := s.applyStatusPayload("<Run|MPos:0.6,0,0>"); err != nil {
+		t.Fatal(err)
+	}
+	s.Target(3, machine.AxisValues{"x": -1}, 600, false, 0)
+	if ev := readEvent(t, s, "error"); ev.Seq != 3 || ev.Code != CodeBusy {
+		t.Fatalf("tap before motion settled: %+v", ev)
+	}
+	s.Step(4, "x", 1)
+	if ack := drainUntil(t, s, "ack"); ack.Seq != 4 || ack.Target["x"] != 1 {
+		t.Fatalf("step at queued limit: %+v", ack)
+	}
+	if err := s.applyStatusPayload("<Idle|MPos:1,0,0>"); err != nil {
+		t.Fatal(err)
+	}
+	s.Target(5, machine.AxisValues{"x": -1}, 600, false, 0)
+	if ack := drainUntil(t, s, "ack"); ack.Seq != 5 || ack.Target["x"] != -1 {
+		t.Fatalf("tap after motion settled: %+v", ack)
+	}
+	waitForGcodeCount(t, fm, 2)
+	if got := fm.Gcodes(); len(got) != 2 || !strings.HasPrefix(got[0], "$J X1.0000 ") || !strings.HasPrefix(got[1], "$J X-2.0000 ") {
+		t.Fatalf("unexpected relative moves: %q", got)
+	}
+}
+
+func TestTapCompletionRequiresStoppedMachineAndValidPosition(t *testing.T) {
+	mgr := New(session.New(session.Config{}), DefaultConfig())
+	target := machine.AxisValues{"x": 1, "y": 2, "z": 3}
+	s := &Session{
+		ctx: context.Background(), mgr: mgr, events: make(chan Event, 4), planned: target,
+		targetPending: &pendingTarget{seq: 1, target: target, verifyAfter: time.Now().Add(time.Second)},
+	}
+	for _, raw := range []string{"<Run|MPos:0.99,2,3>", "<Idle|MPos:NaN,2,3>", "<Idle|MPos:1,,2,3>"} {
+		if err := s.applyStatusPayload(raw); err != nil {
+			t.Fatal(err)
+		}
+		if s.targetPending == nil || s.planned["x"] != 1 {
+			t.Fatalf("lost pending endpoint on %q", raw)
+		}
+	}
+	if err := s.applyStatusPayload("<Idle|MPos:1,2,3>"); err != nil {
+		t.Fatal(err)
+	}
+	if ev := drainUntil(t, s, "target_complete"); ev.Seq != 1 {
+		t.Fatalf("unexpected tap completion: %+v", ev)
 	}
 }
 
@@ -708,9 +788,9 @@ func TestJogTargetRemainsExclusiveUntilObservedAtTarget(t *testing.T) {
 func TestJogTargetThatStopsShortTerminatesAndAllowsNextTarget(t *testing.T) {
 	mgr, _, cleanup := newJogManager(t)
 	defer cleanup()
-	base := time.Now()
-	now := base
-	mgr.now = func() time.Time { return now }
+	clock := newManualClock(time.Now())
+	mgr.now = clock.Now
+	mgr.cfg.Tick = time.Hour
 	mgr.cfg.StatusInterval = time.Hour
 
 	s, err := mgr.Start(context.Background())
@@ -727,11 +807,13 @@ func TestJogTargetThatStopsShortTerminatesAndAllowsNextTarget(t *testing.T) {
 	if ack.Seq != 2 {
 		t.Fatalf("target ack = %+v, want seq 2", ack)
 	}
+	// Consume the real in-flight Run poll before simulating the later stop.
+	drainUntil(t, s, "status")
 	s.mu.Lock()
 	verifyAfter := s.targetPending.verifyAfter
 	s.mu.Unlock()
 
-	now = verifyAfter.Add(time.Millisecond)
+	clock.Set(verifyAfter.Add(time.Millisecond))
 	status := "<Idle|MPos:9.5,-5,0|WPos:9.5,-5,0>"
 	if err := s.applyStatusPayload(status); err != nil {
 		t.Fatal(err)

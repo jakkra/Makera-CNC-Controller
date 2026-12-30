@@ -1,7 +1,8 @@
+import { watchCameraFrames } from "./camera-frames.js";
+
 const EXTERNAL_CAMERA_VIEW_KEY = "cnc-proxy.external-camera-view.v1";
 const EXTERNAL_CAMERA_ZOOM_LEVELS = [1, 1.5, 2, 3];
 const CAMERA_SNAPSHOT_ZOOM = 2.5;
-const EXTERNAL_SNAPSHOT_REFRESH_MS = 1500;
 const MAIN_CAMERA_SOURCE_KEY = "sensei.dashboard.main-camera-source";
 const GOPRO_RETRY_MS = 5000;
 
@@ -43,6 +44,9 @@ export function mountDashboardCamera({
   blobCtor = globalThis.Blob,
   urlCtor = globalThis.URL,
   webSocketCtor = windowRef?.WebSocket || globalThis.WebSocket,
+  now = () => performance.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
 }) {
   const cameraState = {
     dashboardCameraPrimary: "external",
@@ -65,13 +69,9 @@ export function mountDashboardCamera({
       loaded: false,
       sources: { builtin: { configured: false }, external: { configured: false }, gopro: { configured: false } },
       mainSource: "external",
-      externalFeed: "",
-      builtinWS: null,
-      builtinReconnectTimer: null,
-      builtinObjectURL: "",
-      builtinObjectURLs: new Set(),
-      externalURL: "",
-      externalRetryTimer: null,
+      views: { builtin: {}, external: {} },
+      statusRequest: null,
+      refreshOnShow: false,
       healthTimer: null,
     },
   };
@@ -110,20 +110,23 @@ export function mountDashboardCamera({
     const badge = document.getElementById(`dashboard-${kind}-camera-badge`);
     if (!root) return;
     if (kind === "external") document.querySelector(".dashboard-camera-stage")?.classList.toggle("external-camera-live", status === "live");
+    const view = state.cameras.views[kind];
+    view.status = status;
+    const visible = status === "live" || (status === "unknown" && view.verified);
     root.classList.toggle("is-live", status === "live");
+    root.classList.toggle("has-picture", !!visible);
     root.classList.toggle("is-error", status === "error");
     root.classList.toggle("is-connecting", status === "connecting");
     root.classList.toggle("is-unconfigured", status === "unconfigured");
-    if (image) image.hidden = status !== "live";
+    if (image) image.hidden = !visible;
     if (stateText) stateText.textContent = title;
     if (detailText) detailText.textContent = detail;
-    if (badge) badge.textContent = status === "live" ? "Live" :
-      (status === "connecting" ? "Connecting" : (status === "error" ? "Offline" : "Not configured"));
+    if (badge) badge.textContent = cameraBadge(status);
     if (kind === "external") {
       const snapshot = document.getElementById("dashboard-external-camera-snapshot");
       if (snapshot) snapshot.disabled = status !== "live" || dashboardCameraPrimary() !== "external";
       const focus = document.getElementById("dashboard-external-camera-focus-open");
-      if (focus) focus.disabled = status !== "live" || dashboardCameraPrimary() !== "external" || mainFeed().kind !== "external";
+      if (focus) focus.disabled = state.readOnly || status !== "live" || dashboardCameraPrimary() !== "external" || mainFeed().kind !== "external";
     }
   }
 
@@ -143,6 +146,7 @@ export function mountDashboardCamera({
     if (kind !== "gopro" && kind !== "external") return;
     if (kind === "gopro" && !dashboardCameraSource("gopro").configured) return;
     state.cameras.mainSource = kind;
+    if (kind === "gopro" && mainFeed().source.configured) setDashboardCameraPrimary("external");
     try {
       window.localStorage?.setItem(MAIN_CAMERA_SOURCE_KEY, kind);
     } catch {
@@ -159,11 +163,13 @@ export function mountDashboardCamera({
       button.hidden = !offered;
       const chosen = state.cameras.mainSource === "gopro";
       button.setAttribute("aria-pressed", String(chosen));
-      button.title = chosen ? "Show the external camera again" : "Show the GoPro live view here";
+      button.title = chosen
+        ? (dashboardCameraSource("external").configured ? "Show the external camera again" : "Close GoPro live view")
+        : "Show the GoPro live view here";
     }
     document.querySelector(".dashboard-camera-stage")?.classList.toggle("gopro-offered", dashboardCameraSource("gopro").configured === true);
     const name = document.getElementById("dashboard-external-camera-name");
-    if (name) setTextIfChanged(name, feed.paused ? "External camera · GoPro is recording" : feed.name);
+    if (name) setTextIfChanged(name, feed.paused ? (feed.source.configured ? "External camera · GoPro is recording" : "GoPro · Recording") : feed.name);
   }
 
   function loadDashboardCameraPrimary() {
@@ -251,7 +257,7 @@ export function mountDashboardCamera({
     const modal = document.getElementById("dashboard-camera-snapshot-modal");
     const snapshot = document.getElementById("dashboard-camera-snapshot-image");
     const meta = document.getElementById("dashboard-camera-snapshot-meta");
-    if (!image || !modal || !snapshot || !meta || image.hidden || !image.complete || !image.naturalWidth || !image.naturalHeight) {
+    if (!image || !modal || !snapshot || !meta || image.hidden || state.cameras.views.external.status !== "live" || !image.naturalWidth || !image.naturalHeight) {
       setStatusMessage("dashboard-camera-snapshot", "Snapshot unavailable: the external camera has no decoded frame.", "error", { force: true });
       return false;
     }
@@ -329,7 +335,10 @@ export function mountDashboardCamera({
     const apply = document.getElementById("dashboard-camera-focus-apply");
     const focus = state.cameraFocus;
     const auto = focus.draftAutofocus === true;
-    if (mode && document.activeElement !== mode) mode.value = auto ? "auto" : "manual";
+    if (mode) {
+      mode.disabled = focus.pending || !focus.available;
+      if (document.activeElement !== mode) mode.value = auto ? "auto" : "manual";
+    }
     if (range) {
       range.min = String(focus.min ?? 0);
       range.max = String(focus.max ?? 250);
@@ -386,7 +395,7 @@ export function mountDashboardCamera({
 
   function openDashboardCameraFocus() {
     const modal = document.getElementById("dashboard-camera-focus-modal");
-    if (!modal) return;
+    if (!modal || state.readOnly || state.cameraFocus.pending || mainFeed().kind !== "external") return;
     if (!modal.open && typeof modal.showModal === "function") modal.showModal();
     else modal.setAttribute("open", "");
     loadDashboardCameraFocus();
@@ -395,7 +404,7 @@ export function mountDashboardCamera({
   async function applyDashboardCameraFocus() {
     const focus = state.cameraFocus;
     const modal = document.getElementById("dashboard-camera-focus-modal");
-    if (focus.pending || !focus.available) return;
+    if (state.readOnly || focus.pending || !focus.available) return;
     focus.pending = true;
     renderDashboardCameraFocusControls();
     setStatusMessage("dashboard-camera-focus", "Applying camera focus…");
@@ -405,7 +414,11 @@ export function mountDashboardCamera({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ autofocus: focus.draftAutofocus, absolute: focus.draftAbsolute }),
       });
-      const data = normalizeDashboardCameraFocus(await response.json());
+      const actual = await response.json();
+      if (!actual.available || actual.autofocus !== focus.draftAutofocus || (!actual.autofocus && actual.absolute !== focus.draftAbsolute)) {
+        throw new Error("The camera reported a different focus setting");
+      }
+      const data = normalizeDashboardCameraFocus(actual);
       Object.assign(focus, data, { draftAutofocus: data.autofocus, draftAbsolute: data.absolute });
       setStatusMessage("dashboard-camera-focus", "Camera focus updated.", "ok", { force: true });
       if (modal?.open) modal.close();
@@ -419,7 +432,7 @@ export function mountDashboardCamera({
 
   function dashboardCameraPrimary() {
     const preferred = state.dashboardCameraPrimary;
-    const external = dashboardCameraSource("external");
+    const external = mainFeed().source;
     const builtin = dashboardCameraSource("builtin");
     if (preferred === "builtin" && builtin.configured) return "builtin";
     if (preferred === "external" && external.configured) return "external";
@@ -429,7 +442,7 @@ export function mountDashboardCamera({
 
   function setDashboardCameraPrimary(kind) {
     if (kind !== "external" && kind !== "builtin") return;
-    if (!dashboardCameraSource(kind).configured) return;
+    if (!(kind === "external" ? mainFeed().source : dashboardCameraSource(kind)).configured) return;
     state.dashboardCameraPrimary = kind;
     try {
       window.localStorage?.setItem("sensei.dashboard.primary-camera", kind);
@@ -440,10 +453,13 @@ export function mountDashboardCamera({
   }
 
   function renderDashboardCameraConfig() {
-    const external = dashboardCameraSource("external");
+    const external = mainFeed().source;
     const builtin = dashboardCameraSource("builtin");
     const stage = document.querySelector(".dashboard-camera-stage");
     const primary = dashboardCameraPrimary();
+    const mainName = mainFeed().kind === "gopro" ? "GoPro" : "External camera";
+    const image = document.getElementById("dashboard-external-camera-image");
+    if (image) image.alt = mainName;
     renderDashboardExternalCameraView();
     renderDashboardMainSource();
     stage?.classList.toggle("builtin-primary", primary === "builtin");
@@ -451,7 +467,7 @@ export function mountDashboardCamera({
       const root = document.getElementById(`dashboard-${kind}-camera`);
       if (!root) continue;
       const isPrimary = kind === primary;
-      const configured = dashboardCameraSource(kind).configured;
+      const configured = (kind === "external" ? external : builtin).configured;
       root.dataset.cameraPrimary = String(isPrimary);
       root.tabIndex = configured ? 0 : -1;
       root.setAttribute("aria-pressed", String(isPrimary));
@@ -459,8 +475,8 @@ export function mountDashboardCamera({
       root.setAttribute("aria-label", externalZoomed
         ? "Main camera view; drag the zoomed picture or use arrow keys to pan"
         : (isPrimary
-          ? `${kind === "external" ? "External" : "Z1"} camera is the main view`
-          : `Make ${kind === "external" ? "external" : "Z1"} camera the main view`));
+          ? `${kind === "external" ? mainName : "Z1 camera"} is the main view`
+          : `Make ${kind === "external" ? mainName : "Z1 camera"} the main view`));
     }
     if (!state.cameras.loaded) {
       setDashboardCameraState("external", "connecting", "Loading camera configuration", "Cameras run only while Overview is visible.");
@@ -468,7 +484,8 @@ export function mountDashboardCamera({
       return;
     }
     if (!external.configured) {
-      setDashboardCameraState("external", "unconfigured", "External camera not configured", "Connect a USB camera to the controller and configure its local stream source.");
+      if (mainFeed().paused) setDashboardCameraState("external", "recording", "GoPro is recording");
+      else setDashboardCameraState("external", "unconfigured", "External camera not configured", "Connect a USB camera to the controller and configure its local stream source.");
     }
     if (!builtin.configured) {
       setDashboardCameraState("builtin", "unconfigured", "Z1 camera not configured", "Configure the Z1 camera WebSocket or start the proxy with a fixed Z1 address.");
@@ -486,167 +503,140 @@ export function mountDashboardCamera({
     return url.href;
   }
 
-  function stopDashboardBuiltinCamera() {
-    clearTimeout(state.cameras.builtinReconnectTimer);
-    state.cameras.builtinReconnectTimer = null;
-    const ws = state.cameras.builtinWS;
-    state.cameras.builtinWS = null;
-    if (ws) {
-      try { ws.close(1000, "overview hidden"); } catch { /* already closed */ }
-    }
-    const image = document.getElementById("dashboard-builtin-camera-image");
-    if (image) image.onload = null;
-    for (const objectURL of state.cameras.builtinObjectURLs) URL.revokeObjectURL?.(objectURL);
-    state.cameras.builtinObjectURLs.clear();
-    state.cameras.builtinObjectURL = "";
+  function cameraBadge(status) {
+    return { live: "Live", connecting: "Connecting", error: "Offline", stale: "Stale", unknown: "Unknown", recording: "Recording" }[status] || "Not configured";
   }
 
-  function startDashboardBuiltinCamera() {
-    const source = dashboardCameraSource("builtin");
-    if (!dashboardCameraShouldRun() || !source.configured || !source.stream_url || !("WebSocket" in window)) return;
-    const existing = state.cameras.builtinWS;
-    if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) return;
-    clearTimeout(state.cameras.builtinReconnectTimer);
-    setDashboardCameraState("builtin", "connecting", "Connecting to Z1 camera", "Video is relayed through Sensei for Tailscale access.");
-    const ws = new WebSocket(dashboardWebSocketURL(source.stream_url));
-    ws.binaryType = "blob";
-    state.cameras.builtinWS = ws;
-    ws.onmessage = (event) => {
-      if (state.cameras.builtinWS !== ws || !dashboardCameraShouldRun()) return;
-      if (typeof event.data === "string") {
-        setDashboardCameraState("builtin", "error", "Z1 camera is in use by another client", "Sensei will retry when the stream becomes available.");
-        return;
-      }
-      const blob = event.data instanceof Blob ? event.data : new Blob([event.data], { type: "image/jpeg" });
-      const nextURL = URL.createObjectURL(blob);
-      state.cameras.builtinObjectURLs.add(nextURL);
-      state.cameras.builtinObjectURL = nextURL;
-      const image = document.getElementById("dashboard-builtin-camera-image");
-      if (image) {
-        image.onload = () => {
-          // Keep the old frame alive until this frame has decoded. Revoking it on
-          // a timer causes a visible black flash when the Z1 stream slows down.
-          if (state.cameras.builtinObjectURL !== nextURL) return;
-          for (const objectURL of state.cameras.builtinObjectURLs) {
-            if (objectURL === nextURL) continue;
-            URL.revokeObjectURL?.(objectURL);
-            state.cameras.builtinObjectURLs.delete(objectURL);
-          }
-        };
-        image.src = nextURL;
-      }
-      setDashboardCameraState("builtin", "live", "Z1 camera live", "Video from the machine's built-in camera.");
-    };
-    ws.onerror = () => {
-      if (state.cameras.builtinWS === ws) setDashboardCameraState("builtin", "error", "Z1 camera is not responding", "Sensei will retry automatically.");
-    };
-    ws.onclose = () => {
-      if (state.cameras.builtinWS !== ws) return;
-      state.cameras.builtinWS = null;
-      if (!dashboardCameraShouldRun()) return;
-      setDashboardCameraState("builtin", "error", "Z1 camera offline", "Sensei will retry automatically.");
-      state.cameras.builtinReconnectTimer = setTimeout(startDashboardBuiltinCamera, 3000);
-    };
+  function stopView(kind) {
+    const view = state.cameras.views[kind];
+    clearTimer(view.retry);
+    view.stop?.();
+    state.cameras.views[kind] = {};
+    if (view.status === "live" || view.status === "unknown") {
+      setDashboardCameraState(kind, "connecting", "Waiting for camera");
+    }
+  }
+
+  function stopDashboardBuiltinCamera() {
+    stopView("builtin");
   }
 
   function stopDashboardExternalCamera() {
-    clearTimeout(state.cameras.healthTimer);
+    clearTimer(state.cameras.healthTimer);
     state.cameras.healthTimer = null;
-    clearTimeout(state.cameras.externalRetryTimer);
-    state.cameras.externalRetryTimer = null;
-    const image = document.getElementById("dashboard-external-camera-image");
-    if (image) {
-      image.onload = null;
-      image.onerror = null;
-      image.removeAttribute("src");
-    }
-    state.cameras.externalURL = "";
-    state.cameras.externalFeed = "";
+    state.cameras.statusRequest?.abort();
+    state.cameras.statusRequest = null;
+    // No health polls run away from Overview. The old result can be hours
+    // out of date by the time the operator returns.
+    const external = dashboardCameraSource("external");
+    state.cameras.refreshOnShow = !state.cameras.loaded || external.health_configured ||
+      (state.cameras.mainSource === "gopro" && dashboardCameraSource("gopro").configured);
+    if (external.health_configured) state.cameras.sources.external = { ...external, online: undefined };
+    stopView("external");
   }
 
-  function startDashboardGoProCamera(source) {
-    if (state.cameras.externalURL) return;
-    const image = document.getElementById("dashboard-external-camera-image");
-    if (!image) return;
-    clearTimeout(state.cameras.externalRetryTimer);
-    const url = new URL(source.stream_url, window.location.href);
-    url.searchParams.set("v", String(Date.now()));
-    state.cameras.externalURL = url.href;
-    state.cameras.externalFeed = "gopro";
-    image.classList?.toggle("is-gopro", true);
-    setDashboardCameraState("external", "connecting", "Starting the GoPro live view", "Sensei wakes the GoPro and starts its preview. This can take up to a minute.");
-    image.onload = () => {
-      if (state.cameras.externalURL !== url.href) return;
-      setDashboardCameraState("external", "live", "GoPro live", "Live view from the GoPro while it is not recording.");
-    };
-    image.onerror = () => {
-      if (state.cameras.externalURL !== url.href) return;
-      state.cameras.externalURL = "";
-      const reason = dashboardCameraSource("gopro").last_error;
-      setDashboardCameraState("external", "error", "GoPro live view unavailable", reason ? `${reason}. Sensei will retry automatically.` : "Sensei will retry automatically.");
-      state.cameras.externalRetryTimer = setTimeout(() => {
-        if (dashboardCameraShouldRun()) loadDashboardCameras();
-      }, GOPRO_RETRY_MS);
-    };
-    image.src = url.href;
+  function updatePicture(kind, view, signalVersion) {
+    if (view.at == null) return;
+    if (!view.signalOK || signalVersion !== view.signalVersion) {
+      if (view.status !== "unknown") setDashboardCameraState(kind, "unknown", "Camera signal unknown");
+      return;
+    }
+    // Only a new decoded frame can promote a recovered source to Live.
+    view.verified = true;
+    if (view.status !== "live") setDashboardCameraState(kind, "live", view.name + " live");
   }
 
-  function startDashboardExternalCamera() {
-    const feed = mainFeed();
-    if (state.cameras.externalFeed && state.cameras.externalFeed !== feed.kind) stopDashboardExternalCamera();
-    if (feed.kind === "gopro") {
-      if (dashboardCameraShouldRun() && feed.source.stream_url) startDashboardGoProCamera(feed.source);
+  function startView(kind, feed) {
+    const source = feed.source;
+    const isBuiltin = kind === "builtin";
+    const path = isBuiltin ? source.stream_url : source.frames_url;
+    const key = JSON.stringify([feed.kind, path, source.stream_url, source.mode]);
+    let view = state.cameras.views[kind];
+    if (view.key && view.key !== key) {
+      stopView(kind);
+      view = state.cameras.views[kind];
+    }
+    if (!source.configured || !source.stream_url) return;
+    if (feed.kind === "external" && source.online === false) {
+      stopView(kind);
+      setDashboardCameraState(kind, "error", "External camera has no video");
       return;
     }
-    const source = dashboardCameraSource("external");
-    if (!dashboardCameraShouldRun() || !source.configured || !source.stream_url) return;
-    if (source.online === false) {
-      stopDashboardExternalCamera();
-      setDashboardCameraState("external", "error", "External camera has no video", "The camera source reports no video. Check the camera's USB connection.");
+    const signalOK = feed.kind !== "external" || !source.health_configured || source.online === true;
+    if (signalOK !== view.signalOK) {
+      view.signalOK = signalOK;
+      view.signalVersion = (view.signalVersion || 0) + 1;
+    }
+    if (view.stop || view.retry != null) {
+      if (!signalOK) updatePicture(kind, view);
       return;
     }
-    if (state.cameras.externalURL) return;
-    const image = document.getElementById("dashboard-external-camera-image");
+    const image = document.getElementById(`dashboard-${kind}-camera-image`);
     if (!image) return;
-    clearTimeout(state.cameras.externalRetryTimer);
-    const url = new URL(source.stream_url, window.location.href);
-    url.searchParams.set("v", String(Date.now()));
-    state.cameras.externalURL = url.href;
-    state.cameras.externalFeed = "external";
-    image.classList?.toggle("is-gopro", false);
-    setDashboardCameraState("external", "connecting", "Connecting to external camera", "Video is relayed through Sensei for remote access.");
-    image.onload = () => {
-      if (state.cameras.externalURL !== url.href) return;
-      setDashboardCameraState("external", "live", "External camera live", "Controller primary camera.");
-      if (dashboardExternalCameraIsSnapshot(source)) {
-        state.cameras.externalRetryTimer = setTimeout(() => {
-          if (state.cameras.externalURL !== url.href || !dashboardCameraShouldRun()) return;
-          state.cameras.externalURL = "";
-          startDashboardExternalCamera();
-        }, EXTERNAL_SNAPSHOT_REFRESH_MS);
-      }
+    Object.assign(view, { key, name: feed.name, verified: false, at: null });
+    image.classList?.toggle("is-gopro", feed.kind === "gopro");
+    setDashboardCameraState(kind, "connecting", "Connecting to " + feed.name);
+    const failed = (reason, at) => {
+      if (state.cameras.views[kind] !== view) return;
+      view.stop = null;
+      view.at = null;
+      view.verified = false;
+      const age = at == null ? "" : " · " + Math.floor((now() - at) / 1000) + " s ago";
+      const title = reason === "stale" ? "Last frame" + age
+        : reason === "decode" ? "Invalid camera image"
+        : reason === "busy" ? "Camera in use"
+        : feed.name + " offline";
+      setDashboardCameraState(kind, reason === "stale" ? "stale" : "error", title);
+      view.retry = setTimer(() => {
+        view.retry = null;
+        if (dashboardCameraShouldRun() && state.cameras.views[kind] === view) {
+          if (isBuiltin) syncDashboardCameras();
+          else loadDashboardCameras();
+        }
+      }, feed.kind === "gopro" ? GOPRO_RETRY_MS : 3000);
     };
-    image.onerror = () => {
-      if (state.cameras.externalURL !== url.href) return;
-      state.cameras.externalURL = "";
-      setDashboardCameraState("external", "error", "External camera offline", "Sensei will retry automatically.");
-      state.cameras.externalRetryTimer = setTimeout(startDashboardExternalCamera, 4000);
-    };
-    image.src = url.href;
+    try {
+      view.stop = watchCameraFrames({
+        image, WebSocket, URL, Blob, now, setTimer, clearTimer,
+        streamURL: isBuiltin ? "" : new URL(source.stream_url, window.location.href).href,
+        socketURL: path ? dashboardWebSocketURL(path) : "",
+        snapshot: dashboardExternalCameraIsSnapshot(source),
+        startupMs: feed.kind === "gopro" ? 75000 : 12000,
+        onFailure: failed,
+        getSignalVersion: () => view.signalVersion,
+        onFrame(at, signalVersion) {
+          if (state.cameras.views[kind] !== view || !dashboardCameraShouldRun()) return;
+          view.at = at;
+          updatePicture(kind, view, signalVersion);
+        },
+        onAge(ms) {
+          if (state.cameras.views[kind] !== view || !view.verified) return;
+          const badge = document.getElementById(`dashboard-${kind}-camera-badge`);
+          if (badge) setTextIfChanged(badge, cameraBadge(view.status) + " · " + Math.floor(ms / 1000) + " s");
+        },
+      });
+    } catch {
+      failed("offline");
+    }
   }
 
   function syncDashboardCameras() {
-    renderDashboardCameraConfig();
     if (!dashboardCameraShouldRun()) {
       stopDashboardBuiltinCamera();
       stopDashboardExternalCamera();
+      renderDashboardCameraConfig();
       return;
     }
-    startDashboardBuiltinCamera();
-    startDashboardExternalCamera();
+    startView("builtin", { kind: "builtin", source: dashboardCameraSource("builtin"), name: "Z1 camera" });
+    if (state.cameras.refreshOnShow) {
+      if (!state.cameras.statusRequest) return loadDashboardCameras();
+      return;
+    }
+    startView("external", mainFeed());
+    renderDashboardCameraConfig();
     const watchGoPro = dashboardCameraSource("gopro").configured && state.cameras.mainSource === "gopro";
-    if ((!state.cameras.loaded || dashboardCameraSource("external").health_configured || watchGoPro) && !state.cameras.healthTimer) {
-      state.cameras.healthTimer = setTimeout(() => {
+    if ((!state.cameras.loaded || dashboardCameraSource("external").health_configured || watchGoPro) && state.cameras.healthTimer == null) {
+      state.cameras.healthTimer = setTimer(() => {
         state.cameras.healthTimer = null;
         if (dashboardCameraShouldRun()) loadDashboardCameras();
       }, 5000);
@@ -654,9 +644,14 @@ export function mountDashboardCamera({
   }
 
   async function loadDashboardCameras() {
+    state.cameras.statusRequest?.abort();
+    const controller = new AbortController();
+    state.cameras.statusRequest = controller;
+    const timeout = setTimer(() => controller.abort(), 4000);
     try {
-      const response = await request("/api/cameras");
+      const response = await request("/api/cameras", { signal: controller.signal });
       const sources = await response.json();
+      if (controller !== state.cameras.statusRequest) return;
       state.cameras.sources = {
         builtin: sources?.builtin || { configured: false },
         external: sources?.external || { configured: false },
@@ -665,11 +660,17 @@ export function mountDashboardCamera({
       state.cameras.loaded = true;
       setStatusMessage("camera-status", "");
     } catch (error) {
-      // A failed health refresh does not remove configured sources or prove
-      // that an already-decoded camera stream has stopped producing video.
+      if (controller !== state.cameras.statusRequest) return;
+      const source = dashboardCameraSource("external");
+      if (source.health_configured) state.cameras.sources.external = { ...source, online: undefined };
       setStatusMessage("camera-status", `Camera status unavailable: ${error?.message || "the status could not be read"}.`, "error");
     } finally {
-      syncDashboardCameras();
+      clearTimer(timeout);
+      if (controller === state.cameras.statusRequest) {
+        state.cameras.statusRequest = null;
+        state.cameras.refreshOnShow = false;
+        syncDashboardCameras();
+      }
     }
   }
 

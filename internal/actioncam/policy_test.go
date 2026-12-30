@@ -71,7 +71,7 @@ type autoHarness struct {
 	done     chan struct{}
 }
 
-func startAutomation(t *testing.T, rec Recorder, policy *PolicyConfig) *autoHarness {
+func testAutomation(t *testing.T, rec Recorder, policy *PolicyConfig, clipUnit time.Duration) *Automation {
 	t.Helper()
 	store := NewPolicyStore(filepath.Join(t.TempDir(), "policy.json"))
 	if policy != nil {
@@ -79,7 +79,12 @@ func startAutomation(t *testing.T, rec Recorder, policy *PolicyConfig) *autoHarn
 			t.Fatal(err)
 		}
 	}
-	a := NewAutomation(rec, store, AutomationOptions{ClipUnit: time.Millisecond, MinClipGap: time.Millisecond, RetryDelay: 10 * time.Millisecond})
+	return NewAutomation(rec, store, AutomationOptions{ClipUnit: clipUnit, MinClipGap: time.Millisecond, RetryDelay: 10 * time.Millisecond})
+}
+
+func startAutomation(t *testing.T, rec Recorder, policy *PolicyConfig) *autoHarness {
+	t.Helper()
+	a := testAutomation(t, rec, policy, time.Millisecond)
 	h := &autoHarness{t: t, auto: a, statuses: make(chan machine.Status, 64), done: make(chan struct{})}
 	if fr, ok := rec.(*fakeRecorder); ok {
 		h.rec = fr
@@ -122,6 +127,96 @@ func TestJobActiveRequiresPlayerProgress(t *testing.T) {
 	}
 	if JobActive(machine.Status{State: machine.Idle, Progress: []float64{5, 1, 1}}) {
 		t.Fatal("Idle counted as job")
+	}
+}
+
+// Exercise each observation through the worker's reconciliation step without
+// racing the next observation against a queued kick.
+func driveAutomation(t *testing.T, a *Automation, st machine.Status) {
+	t.Helper()
+	a.Observe(st)
+	if err := a.step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAutomationContinuousVideoIgnoresSavedClips(t *testing.T) {
+	rec := &fakeRecorder{}
+	p := DefaultPolicy()
+	p.Mode = ModeVideo
+	a := testAutomation(t, rec, &p, time.Millisecond)
+	for _, st := range []machine.Status{job(machine.Run, 1, 1), job(machine.Tool, 15, 1), job(machine.Run, 16, 2), job(machine.Run, 99, 2)} {
+		driveAutomation(t, a, st)
+		if got := a.Status(); got.Phase != "video" || got.Clips != 0 || got.Policy != p || strings.Contains(got.LastEvent, "clip") {
+			t.Fatalf("continuous video status = %+v", got)
+		}
+	}
+	driveAutomation(t, a, machine.Status{State: machine.Idle})
+	if got := rec.Calls(); got != "start:video,stop" {
+		t.Fatalf("video recording split: %q", got)
+	}
+}
+
+func TestAutomationFirstReportHeldAndPolicyChanged(t *testing.T) {
+	for _, state := range []machine.State{machine.Pause, machine.Hold} {
+		t.Run(string(state), func(t *testing.T) {
+			rec := &fakeRecorder{}
+			a := testAutomation(t, rec, nil, time.Millisecond)
+			driveAutomation(t, a, job(state, 23, 1))
+			if got := a.Status(); !got.JobActive || got.Phase != "held" || rec.Calls() != "" {
+				t.Fatalf("status = %+v calls = %q", got, rec.Calls())
+			}
+			p := a.Policy()
+			for _, stop := range []bool{false, true} {
+				p.StopOnHold = stop
+				if err := a.SetPolicy(p); err != nil {
+					t.Fatal(err)
+				}
+				if err := a.step(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			driveAutomation(t, a, job(machine.Run, 24, 1))
+			if got := rec.Calls(); got != "start:timelapse_video,stop,start:timelapse_video" {
+				t.Fatalf("hold policy change or resume ignored: %q", got)
+			}
+		})
+	}
+}
+
+func TestAutomationProgressGapDuringJob(t *testing.T) {
+	rec := &fakeRecorder{}
+	p := DefaultPolicy()
+	p.ClipSeconds = 0
+	a := testAutomation(t, rec, &p, time.Millisecond)
+	for _, state := range []machine.State{machine.Tool, machine.Wait, machine.Hold, machine.Pause} {
+		driveAutomation(t, a, machine.Status{State: state})
+		if a.Status().JobActive {
+			t.Fatalf("%s without progress started a job", state)
+		}
+	}
+	driveAutomation(t, a, job(machine.Run, 5, 1))
+	for _, state := range []machine.State{machine.Tool, machine.Wait, machine.Hold, machine.Pause} {
+		driveAutomation(t, a, machine.Status{State: state})
+		if !a.Status().JobActive {
+			t.Fatalf("%s without progress ended the job", state)
+		}
+	}
+	if a.Status().Phase != "held" || rec.Calls() != "start:timelapse_video,stop" {
+		t.Fatalf("status = %+v calls = %q", a.Status(), rec.Calls())
+	}
+	driveAutomation(t, a, job(machine.Run, 6, 2))
+	a.OperatorOverride()
+	driveAutomation(t, a, machine.Status{State: machine.Pause})
+	rec.set(func(c *CameraStatus) { c.Recording = false })
+	if !a.ResumeJob() {
+		t.Fatal("manual control lost during the pause")
+	}
+	if err := a.step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Status().Phase != "held" || rec.Snapshot().Camera.Recording {
+		t.Fatalf("manual handoff restarted recording while held: %+v", a.Status())
 	}
 }
 
@@ -207,6 +302,17 @@ func TestAutomationStopsWhenSDNearlyFull(t *testing.T) {
 	h.waitCalls("start:timelapse_video,stop")
 }
 
+func TestAutomationCaptureFreeSpaceLimitAlsoBlocksClips(t *testing.T) {
+	rec := &fakeRecorder{cam: CameraStatus{RemainingSpaceMB: 100}}
+	p := DefaultPolicy()
+	p.MinClipFreeMB = 0
+	a := testAutomation(t, rec, &p, time.Millisecond)
+	driveAutomation(t, a, job(machine.Run, 1, 1))
+	if got := rec.Calls(); got != "" {
+		t.Fatalf("clip bypassed the free space limit: %q", got)
+	}
+}
+
 func TestAutomationDisabledDoesNothing(t *testing.T) {
 	p := DefaultPolicy()
 	p.Enabled = false
@@ -244,6 +350,93 @@ func TestAutomationJobEndDuringClipCancelsIt(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	if c := h.rec.Calls(); c != "start:video,stop" {
 		t.Fatalf("time-lapse restarted after job end: %q", c)
+	}
+}
+
+func TestAutomationKeepCaptureAfterJob(t *testing.T) {
+	for _, mode := range []Mode{ModeTimelapseVideo, ModeVideo} {
+		t.Run(string(mode), func(t *testing.T) {
+			rec := &fakeRecorder{}
+			p := DefaultPolicy()
+			p.KeepCaptureAfterJob = true
+			p.Mode, p.ClipSeconds = mode, 0
+			a := testAutomation(t, rec, &p, time.Millisecond)
+			driveAutomation(t, a, job(machine.Run, 12, 1))
+			driveAutomation(t, a, machine.Status{State: machine.Idle})
+			driveAutomation(t, a, machine.Status{State: machine.Idle})
+			if got := a.Status(); got.Phase != "idle" || got.JobActive || strings.Contains(got.LastEvent, "stopped") || !rec.Snapshot().Camera.Recording {
+				t.Fatalf("status = %+v calls = %q", got, rec.Calls())
+			}
+		})
+	}
+}
+
+type endingJobRecorder struct {
+	fakeRecorder
+	auto *Automation
+}
+
+func (r *endingJobRecorder) StartCapture(ctx context.Context, req CaptureRequest) error {
+	err := r.fakeRecorder.StartCapture(ctx, req)
+	r.auto.Observe(machine.Status{State: machine.Idle})
+	return err
+}
+
+func TestAutomationKeepWhenJobEndsDuringStart(t *testing.T) {
+	for _, mode := range []Mode{ModeTimelapseVideo, ModeVideo} {
+		t.Run(string(mode), func(t *testing.T) {
+			rec := &endingJobRecorder{}
+			p := DefaultPolicy()
+			p.Mode, p.KeepCaptureAfterJob = mode, true
+			a := testAutomation(t, rec, &p, time.Millisecond)
+			rec.auto = a
+			driveAutomation(t, a, job(machine.Run, 1, 1))
+			driveAutomation(t, a, machine.Status{State: machine.Idle})
+			if got := a.Status(); got.Phase != "idle" || got.LastEvent != "job ended" || rec.Calls() != "start:video" {
+				t.Fatalf("status = %+v calls = %q", got, rec.Calls())
+			}
+		})
+	}
+}
+
+func TestAutomationRunningClipHandoff(t *testing.T) {
+	for _, handoff := range []string{"keep after job", "manual", "continuous video"} {
+		t.Run(handoff, func(t *testing.T) {
+			rec := &fakeRecorder{}
+			p := DefaultPolicy()
+			p.KeepCaptureAfterJob = true
+			a := testAutomation(t, rec, &p, time.Second)
+			a.Observe(job(machine.Run, 1, 1))
+			done := make(chan error, 1)
+			go func() { done <- a.step(t.Context()) }()
+			waitFor(t, func() bool { return a.Status().Phase == "clip" })
+			var phase string
+			switch handoff {
+			case "keep after job":
+				a.Observe(machine.Status{State: machine.Idle})
+				phase = "idle"
+			case "manual":
+				a.OperatorOverride()
+				phase = "manual"
+			case "continuous video":
+				p.Mode = ModeVideo
+				if err := a.SetPolicy(p); err != nil {
+					t.Fatal(err)
+				}
+				phase = "video"
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("clip timer was not cancelled")
+			}
+			if got := a.Status(); got.Phase != phase || strings.Contains(got.LastEvent, "stopped") || rec.Calls() != "start:video" {
+				t.Fatalf("status = %+v calls = %q", got, rec.Calls())
+			}
+		})
 	}
 }
 

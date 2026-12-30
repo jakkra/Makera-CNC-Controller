@@ -2,6 +2,8 @@ package service
 
 import (
 	"bufio"
+	"crypto/md5"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -203,6 +205,9 @@ func (s *Service) activeGcodeFromStoredPath(remotePath string) ActiveGcode {
 		s.clearActiveGcode(remotePath)
 		return ActiveGcode{Message: "No active gcode selected."}
 	}
+	if s.previewConflictsWithPlayer(entry) {
+		return ActiveGcode{Path: entry.Path, Message: ErrActiveGcodeUnavailable.Error()}
+	}
 	if !entry.IsDir {
 		rc, cacheEntry, err := s.ReadCache(remotePath)
 		if err == nil {
@@ -256,10 +261,18 @@ func (s *Service) SelectActiveGcode(remotePath string) (ActiveGcode, error) {
 	if entry.IsDir {
 		return ActiveGcode{}, fmt.Errorf("%w: active gcode must be a file", ErrInvalidArgument)
 	}
+	if entry.IncompleteUpload() {
+		return ActiveGcode{}, fmt.Errorf("%w: the upload is incomplete", ErrActiveGcodeUnavailable)
+	}
 	preview, offsets, err := parseGcodePreviewWithFeed(rc, s.machineFeedProfile())
 	if err != nil {
 		return ActiveGcode{}, err
 	}
+	current, ok := s.store.GetEntry(entry.Path)
+	if !ok || current.MD5 != entry.MD5 || current.CachePath != entry.CachePath || s.previewConflictsWithPlayer(current) {
+		return ActiveGcode{}, fmt.Errorf("%w: the preview no longer matches the current program", ErrActiveGcodeUnavailable)
+	}
+	entry = current
 	active := activeGcodeState{Path: entry.Path, MD5: entry.MD5, Preview: preview, SourceOffsets: offsets, SelectedAt: time.Now()}
 	if err := s.store.SetActiveGcodePath(entry.Path); err != nil {
 		return ActiveGcode{}, err
@@ -267,10 +280,35 @@ func (s *Service) SelectActiveGcode(remotePath string) (ActiveGcode, error) {
 	s.activeMu.Lock()
 	s.activeGcode = active
 	s.activeMu.Unlock()
-	return s.activeGcodeSnapshot(active, entry), nil
+	result := s.activeGcodeSnapshot(active, entry)
+	if result.Preview == nil {
+		return ActiveGcode{}, ErrActiveGcodeUnavailable
+	}
+	return result, nil
+}
+
+// A local replacement can be queued while the previous revision is running.
+// Keep its bytes and Up next entry, but never show its toolpath as the cut.
+func (s *Service) previewConflictsWithPlayer(entry store.Entry) bool {
+	if entry.IncompleteUpload() {
+		return true
+	}
+	s.activeProbeMu.Lock()
+	player := s.activePlayback
+	s.activeProbeMu.Unlock()
+	if player.Path != entry.Path {
+		return false
+	}
+	if player.MD5 != "" {
+		return !strings.EqualFold(entry.MD5, player.MD5)
+	}
+	return entry.Sync != store.Synced && entry.Sync != store.RemoteOnly
 }
 
 func (s *Service) activeGcodeSnapshot(active activeGcodeState, entry store.Entry) ActiveGcode {
+	if s.previewConflictsWithPlayer(entry) {
+		return ActiveGcode{Path: entry.Path, Message: ErrActiveGcodeUnavailable.Error()}
+	}
 	entryCopy := entry
 	previewCopy := copyPreviewSummary(active.Preview)
 	runnable, message := runnableGcode(entry)
@@ -292,6 +330,8 @@ func (s *Service) maybeLoadActiveGcodeFromMachine(st machine.Status) {
 	}
 	if !stateMayReportActiveGcode(st.State) {
 		s.activeProbeMu.Lock()
+		s.activeProbeGeneration++
+		s.activePlayback = protocol.PlayStatus{}
 		s.activeProbeLoaded = false
 		s.activeProbeLast = time.Time{}
 		s.activeProbeMu.Unlock()
@@ -311,9 +351,10 @@ func (s *Service) maybeLoadActiveGcodeFromMachine(st machine.Status) {
 	}
 	s.activeProbeInFlight = true
 	s.activeProbeLast = now
+	generation := s.activeProbeGeneration
 	s.activeProbeMu.Unlock()
 
-	if !s.startObserverTask(func() { s.loadActiveGcodeFromMachine(playStatus) }) {
+	if !s.startObserverTask(func() { s.loadActiveGcodeFromMachine(playStatus, generation) }) {
 		s.activeProbeMu.Lock()
 		s.activeProbeInFlight = false
 		s.activeProbeMu.Unlock()
@@ -335,7 +376,8 @@ func stateMayReportActiveGcode(st machine.State) bool {
 // an RPM but cannot report whether the player used M3 or M4. The scan is local
 // cache I/O only, is throttled after an unavailable cache, and never overwrites
 // a newer command observed directly from controller/API traffic.
-func (s *Service) maybeRecoverSpindleContextFromActiveGcode(remotePath string, currentLine int64, observedAt time.Time) {
+func (s *Service) maybeRecoverSpindleContextFromActiveGcode(player protocol.PlayStatus, currentLine int64, observedAt time.Time, paused bool) {
+	remotePath := player.Path
 	if currentLine <= 0 {
 		return
 	}
@@ -344,27 +386,44 @@ func (s *Service) maybeRecoverSpindleContextFromActiveGcode(remotePath string, c
 		return
 	}
 
+	// A new pause needs the modal state at its own line immediately. Keep
+	// the failed-scan throttle independent of line while the job is running.
+	key := pausedSpindleScanKey{path: remotePath, source: player.MD5}
+	if paused {
+		key.line = currentLine
+	}
 	now := time.Now()
 	s.executionRecoveryMu.Lock()
-	if s.executionRecoveryPath == remotePath && now.Sub(s.executionRecoveryAt) < executionCheckpointInterval {
+	if s.executionRecoveryKey == key && now.Sub(s.executionRecoveryAt) < executionCheckpointInterval {
 		s.executionRecoveryMu.Unlock()
 		return
 	}
-	s.executionRecoveryPath = remotePath
+	s.executionRecoveryKey = key
 	s.executionRecoveryAt = now
 	s.executionRecoveryMu.Unlock()
 
-	rc, _, err := s.ReadCache(remotePath)
+	rc, entry, err := s.ReadCache(remotePath)
 	if err != nil {
 		return
 	}
 	defer rc.Close()
+	if player.MD5 == "" || !strings.EqualFold(entry.MD5, player.MD5) {
+		return
+	}
 
-	recovered := store.ExecutionSpindleContext{}
-	scanner := bufio.NewScanner(rc)
+	recovered := store.ExecutionSpindleContext{PlayerPath: remotePath, PlayerMD5: player.MD5, PlayerLine: currentLine}
+	hash := md5.New()
+	source := io.TeeReader(rc, hash)
+	scanner := bufio.NewScanner(source)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for lineNumber := int64(1); lineNumber <= currentLine && scanner.Scan(); lineNumber++ {
+	for lineNumber := int64(1); lineNumber <= currentLine; lineNumber++ {
+		if !scanner.Scan() {
+			return
+		}
 		words := parseSpindleWords(scanner.Text())
+		if words.ambiguousSpeed {
+			recovered.SpeedKnown = false
+		}
 		if words.hasSpeed {
 			if finite(words.speed) && words.speed > 0 {
 				recovered.SpeedRPM = words.speed
@@ -387,10 +446,15 @@ func (s *Service) maybeRecoverSpindleContextFromActiveGcode(remotePath string, c
 	if scanner.Err() != nil || !recovered.SpeedKnown || (recovered.Direction != "M3" && recovered.Direction != "M4") {
 		return
 	}
+	// Verify the entire open revision, including bytes after the paused line.
+	if _, err := io.Copy(io.Discard, source); err != nil || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), player.MD5) {
+		return
+	}
 	recovered.Source = "active_gcode"
 	recovered.UpdatedAt = observedAt
 	s.updateExecutionContext(observedAt, true, func(current *store.ExecutionContext) bool {
-		if current.Job.Path != remotePath || (current.Spindle.SpeedKnown && (current.Spindle.Direction == "M3" || current.Spindle.Direction == "M4")) {
+		if current.Job.Path != remotePath || current.Job.CurrentLine != currentLine || current.Spindle.UpdatedAt.After(observedAt) ||
+			(current.Spindle.SpeedKnown && (current.Spindle.Direction == "M3" || current.Spindle.Direction == "M4")) {
 			return false
 		}
 		current.Spindle = recovered
@@ -417,12 +481,12 @@ func supportsMachinePlayStatus(model string) bool {
 	return model == "" || strings.Contains(model, "z1")
 }
 
-func (s *Service) loadActiveGcodeFromMachine(playStatus bool) {
+func (s *Service) loadActiveGcodeFromMachine(playStatus bool, generation uint64) {
 	loaded := false
 	defer func() {
 		s.activeProbeMu.Lock()
 		s.activeProbeInFlight = false
-		if loaded {
+		if loaded && s.activeProbeGeneration == generation {
 			s.activeProbeLoaded = true
 		}
 		s.activeProbeMu.Unlock()
@@ -438,6 +502,13 @@ func (s *Service) loadActiveGcodeFromMachine(playStatus bool) {
 	if err != nil || !ok {
 		return
 	}
+	s.activeProbeMu.Lock()
+	if s.activeProbeGeneration != generation {
+		s.activeProbeMu.Unlock()
+		return
+	}
+	s.activePlayback = protocol.PlayStatus{Path: remote, MD5: expectedMD5}
+	s.activeProbeMu.Unlock()
 	if err := s.setMachineReportedActiveGcode(remote, expectedMD5); err != nil {
 		return
 	}
@@ -445,7 +516,8 @@ func (s *Service) loadActiveGcodeFromMachine(playStatus bool) {
 	// active source while it is playing, so owner mode may mirror that read-only
 	// transfer into the local cache. In relay mode the official controller owns
 	// the conversation and Sensei stays a passive observer.
-	if _, _, err := s.ReadCache(remote); err == nil {
+	if cached, _, err := s.ReadCache(remote); err == nil {
+		cached.Close()
 		loaded = true
 		return
 	}
@@ -553,8 +625,17 @@ func (s *Service) setMachineReportedActiveGcode(remotePath, expectedMD5 string) 
 				CacheState: store.CacheNone,
 			})
 		} else {
-			if expectedMD5 != "" && entry.Sync == store.RemoteOnly && entry.MD5 != expectedMD5 {
+			// A machine-side replacement can have the same path and size as
+			// the cached program. Retire only settled bytes, keeping any local
+			// write, rename or delete intent intact.
+			if expectedMD5 != "" && !strings.EqualFold(entry.MD5, expectedMD5) &&
+				!entry.IsDir && (entry.Sync == store.Synced || entry.Sync == store.RemoteOnly) {
 				entry.MD5 = expectedMD5
+				entry.Sync = store.RemoteOnly
+				entry.CachePath = ""
+				entry.CacheState = store.CacheNone
+				entry.CacheCheckedAt = time.Time{}
+				entry.Error = ""
 			}
 			if cacheVerified && entry.CacheState == store.CacheValidating && strings.EqualFold(entry.MD5, expectedMD5) {
 				entry.CacheState = store.CacheReady
@@ -563,7 +644,7 @@ func (s *Service) setMachineReportedActiveGcode(remotePath, expectedMD5 string) 
 			}
 			// The machine is running this revision, wherever it was started from,
 			// so it is no longer waiting in Up next.
-			if entry.Upcoming.ID != 0 && (expectedMD5 == "" || strings.EqualFold(entry.MD5, expectedMD5)) {
+			if entry.Upcoming.ID != 0 && entry.Sync == store.Synced && (expectedMD5 == "" || strings.EqualFold(entry.MD5, expectedMD5)) {
 				entry.Upcoming = store.UpcomingProgram{}
 			}
 			b.PutEntry(entry)
@@ -579,6 +660,9 @@ func runnableGcode(entry store.Entry) (bool, string) {
 	}
 	switch entry.Sync {
 	case store.Synced, store.RemoteOnly:
+		if entry.MD5 == "" {
+			return false, "Select the file again to load its current revision before starting."
+		}
 		return true, ""
 	case store.PendingUpload, store.Uploading:
 		return false, "Waiting for upload sync before this file can run."
@@ -658,11 +742,14 @@ func (s *Service) ActiveGcodeSource(startLine, limit int) (GcodeSourceWindow, er
 		return window, nil
 	}
 
-	rc, _, err := s.ReadCache(active.Path)
+	rc, entry, err := s.ReadCache(active.Path)
 	if err != nil {
 		return GcodeSourceWindow{}, err
 	}
 	defer rc.Close()
+	if entry.MD5 != active.MD5 {
+		return GcodeSourceWindow{}, ErrNoActiveGcode
+	}
 	seeker, ok := rc.(io.ReadSeeker)
 	if !ok {
 		return GcodeSourceWindow{}, ErrNotCached
@@ -686,12 +773,20 @@ func (s *Service) ensureActiveGcodeLoaded() activeGcodeState {
 	active := s.activeGcode
 	s.activeMu.Unlock()
 	if active.Path != "" && active.Path == storedPath && len(active.SourceOffsets) > 0 {
-		return active
+		if entry, ok := s.store.GetEntry(storedPath); ok && entry.MD5 == active.MD5 && !s.previewConflictsWithPlayer(entry) {
+			return active
+		}
 	}
-	_ = s.ActiveGcode()
+	current := s.ActiveGcode()
+	if current.Preview == nil || current.Entry == nil {
+		return activeGcodeState{}
+	}
 	s.activeMu.Lock()
 	active = s.activeGcode
 	s.activeMu.Unlock()
+	if active.Path != current.Path || active.MD5 != current.Entry.MD5 {
+		return activeGcodeState{}
+	}
 	return active
 }
 
@@ -708,15 +803,10 @@ func splitSourceWindow(data []byte, expected int) []string {
 	return lines
 }
 
-// RunActiveGcode sends the same controller-compatible `play <path>` command
-// that the official UI sends for its selected remote file.
+// RunActiveGcode snapshots the current selection for local callers. Interactive
+// callers supply the revision shown in their confirmation dialog directly.
 func (s *Service) RunActiveGcode() (MachineActionResult, error) {
 	path := s.store.ActiveGcodePath()
-	if path == "" {
-		s.activeMu.Lock()
-		path = s.activeGcode.Path
-		s.activeMu.Unlock()
-	}
 	if path == "" {
 		return MachineActionResult{Action: "run_gcode", Message: ErrNoActiveGcode.Error()}, ErrNoActiveGcode
 	}
@@ -724,29 +814,50 @@ func (s *Service) RunActiveGcode() (MachineActionResult, error) {
 	if !ok {
 		return MachineActionResult{Action: "run_gcode", Path: path, Message: ErrNotFound.Error()}, ErrNotFound
 	}
+	return s.RunActiveGcodeRevision(UpcomingAction{Path: path, MD5: entry.MD5, ID: entry.Upcoming.ID})
+}
+
+func (s *Service) confirmedActiveEntry(revision UpcomingAction) (store.Entry, error) {
+	entry, ok := s.store.GetEntry(revision.Path)
+	if !ok || revision.MD5 == "" || entry.MD5 != revision.MD5 || entry.Upcoming.ID != revision.ID ||
+		s.store.ActiveGcodePath() != revision.Path {
+		return store.Entry{}, fmt.Errorf("%w: selected program changed; review it before starting", ErrActiveGcodeUnavailable)
+	}
 	if runnable, message := runnableGcode(entry); !runnable {
-		return MachineActionResult{Action: "run_gcode", Path: path, Message: message}, ErrActiveGcodeUnavailable
+		return store.Entry{}, fmt.Errorf("%w: %s", ErrActiveGcodeUnavailable, message)
+	}
+	return entry, nil
+}
+
+// RunActiveGcodeRevision never substitutes another tab's selection for the
+// confirmed path. Recheck after waiting for the serialized machine transaction.
+func (s *Service) RunActiveGcodeRevision(revision UpcomingAction) (MachineActionResult, error) {
+	path := revision.Path
+	entry, err := s.confirmedActiveEntry(revision)
+	if err != nil {
+		return MachineActionResult{Action: "run_gcode", Path: path, Message: err.Error()}, err
 	}
 	if u := entry.Upcoming; u.ID != 0 && !u.ReadyAt.IsZero() && entry.Sync == store.Synced && entry.CacheState == store.CacheReady {
-		return s.StartUpcoming(UpcomingAction{ID: u.ID, Path: path, MD5: entry.MD5})
+		return s.startUpcoming(revision, true)
 	}
 	display := "play " + path
-	var check func(*client.Conn) error
-	if isAlignmentProgram(path) {
+	check := func(c *client.Conn) error {
+		entry, err := s.confirmedActiveEntry(revision)
+		if err != nil || !isAlignmentProgram(path) {
+			return err
+		}
 		setup, err := readAlignmentSetup(entry)
 		if err != nil {
-			return MachineActionResult{Action: "run_gcode", Path: path, Message: err.Error()}, err
+			return err
 		}
-		check = func(c *client.Conn) error {
-			st, err := s.queryRecoveryStatus(c)
-			if err != nil {
-				return err
-			}
-			if st.State != machine.Idle {
-				return session.ErrNotIdle
-			}
-			return setup.verify(st)
+		st, err := s.queryRecoveryStatus(c)
+		if err != nil {
+			return err
 		}
+		if st.State != machine.Idle {
+			return session.ErrNotIdle
+		}
+		return setup.verify(st)
 	}
 	out, err := s.sendCheckedConsoleMachineAction(display, protocol.PlayLine(path), check)
 	res := MachineActionResult{

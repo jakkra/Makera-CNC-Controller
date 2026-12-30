@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +59,7 @@ type SourceStatus struct {
 	Mode             string `json:"mode,omitempty"`
 	Derived          bool   `json:"derived,omitempty"`
 	StreamURL        string `json:"stream_url,omitempty"`
+	FramesURL        string `json:"frames_url,omitempty"`
 	HealthConfigured bool   `json:"health_configured,omitempty"`
 	Online           *bool  `json:"online,omitempty"`
 }
@@ -80,16 +80,17 @@ type FocusStatus struct {
 
 // Manager holds validated fixed upstreams.
 type Manager struct {
-	builtinMachineAddr func() (string, error)
-	builtin            *url.URL
-	builtinDerived     bool
-	external           *url.URL
-	externalStatus     *url.URL
-	externalMode       string
-	externalDevice     string
-	settingsPath       string
-	httpClient         *http.Client
-	focusMu            sync.Mutex
+	builtinMachineAddr            func() (string, error)
+	builtin                       *url.URL
+	builtinDerived                bool
+	external                      *url.URL
+	externalStatus                *url.URL
+	externalMode                  string
+	externalDevice                string
+	settingsPath                  string
+	httpClient                    *http.Client
+	focusMu                       sync.Mutex
+	builtinStream, externalStream stream
 }
 
 func New(cfg Config) (*Manager, error) {
@@ -197,7 +198,7 @@ func (m *Manager) Status() Status {
 		status.Builtin = SourceStatus{Configured: true, State: "configured", Transport: "websocket-jpeg", Derived: m.builtinDerived || m.builtinMachineAddr != nil, StreamURL: "/api/camera/builtin/ws"}
 	}
 	if m.external != nil {
-		status.External = SourceStatus{Configured: true, State: "configured", Transport: "http-" + m.externalMode, Mode: m.externalMode, HealthConfigured: m.externalStatus != nil, StreamURL: "/api/camera/external"}
+		status.External = SourceStatus{Configured: true, State: "configured", Transport: "http-" + m.externalMode, Mode: m.externalMode, HealthConfigured: m.externalStatus != nil, StreamURL: "/api/camera/external", FramesURL: "/api/camera/external/ws"}
 	}
 	return status
 }
@@ -257,43 +258,52 @@ func (m *Manager) SetFocus(ctx context.Context, autofocus bool, absolute int) (F
 	if m == nil || m.externalDevice == "" {
 		return FocusStatus{}, ErrFocusUnavailable
 	}
-	if absolute < 0 || absolute > 250 || absolute%5 != 0 {
-		return FocusStatus{}, fmt.Errorf("focus value must be between 0 and 250 in steps of 5")
-	}
 	m.focusMu.Lock()
 	defer m.focusMu.Unlock()
-	if err := m.applyFocusLocked(ctx, autofocus, absolute); err != nil {
+	focus := storedFocus{Autofocus: autofocus, Absolute: absolute}
+	observed, err := m.applyFocusLocked(ctx, focus)
+	if err != nil {
 		return FocusStatus{}, err
 	}
-	m.updateStoredLocked(func(stored *storedCameraSettings) {
-		stored.Focus = &struct {
-			Autofocus bool `json:"autofocus"`
-			Absolute  int  `json:"absolute"`
-		}{autofocus, absolute}
-	})
-	return m.readFocusLocked(ctx)
+	if err := m.updateStoredLocked(func(stored *storedCameraSettings) { stored.Focus = &focus }); err != nil {
+		return observed, fmt.Errorf("save camera focus: %w", err)
+	}
+	return observed, nil
 }
 
-func (m *Manager) applyFocusLocked(ctx context.Context, autofocus bool, absolute int) error {
+func (m *Manager) applyFocusLocked(ctx context.Context, focus storedFocus) (FocusStatus, error) {
+	if focus.Absolute < 0 || focus.Absolute > 250 || focus.Absolute%5 != 0 {
+		return FocusStatus{}, fmt.Errorf("focus value must be between 0 and 250 in steps of 5")
+	}
 	auto := "0"
-	if autofocus {
+	if focus.Autofocus {
 		auto = "1"
 	}
-	if output, err := exec.CommandContext(ctx, "v4l2-ctl", "-d", m.externalDevice, "--set-ctrl=focus_automatic_continuous="+auto).CombinedOutput(); err != nil {
-		return fmt.Errorf("set camera autofocus: %w: %s", err, strings.TrimSpace(string(output)))
+	if _, err := m.runV4L2(ctx, "--set-ctrl=focus_automatic_continuous="+auto); err != nil {
+		return FocusStatus{}, fmt.Errorf("set camera autofocus: %w", err)
 	}
-	if !autofocus {
-		if output, err := exec.CommandContext(ctx, "v4l2-ctl", "-d", m.externalDevice, "--set-ctrl=focus_absolute="+strconv.Itoa(absolute)).CombinedOutput(); err != nil {
-			return fmt.Errorf("set camera focus: %w: %s", err, strings.TrimSpace(string(output)))
+	if !focus.Autofocus {
+		if _, err := m.runV4L2(ctx, "--set-ctrl=focus_absolute="+strconv.Itoa(focus.Absolute)); err != nil {
+			return FocusStatus{}, fmt.Errorf("set camera focus: %w", err)
 		}
 	}
-	return nil
+	observed, err := m.readFocusLocked(ctx)
+	if err != nil {
+		return FocusStatus{}, err
+	}
+	if observed.Autofocus != focus.Autofocus {
+		return observed, fmt.Errorf("camera reported autofocus %t, requested %t", observed.Autofocus, focus.Autofocus)
+	}
+	if !focus.Autofocus && observed.Absolute != focus.Absolute {
+		return observed, fmt.Errorf("camera reported focus %d, requested %d", observed.Absolute, focus.Absolute)
+	}
+	return observed, nil
 }
 
 func (m *Manager) readFocusLocked(ctx context.Context) (FocusStatus, error) {
-	autoOutput, err := exec.CommandContext(ctx, "v4l2-ctl", "-d", m.externalDevice, "--get-ctrl=focus_automatic_continuous").CombinedOutput()
+	autoOutput, err := m.runV4L2(ctx, "--get-ctrl=focus_automatic_continuous")
 	if err != nil {
-		return FocusStatus{}, fmt.Errorf("read camera focus: %w: %s", err, strings.TrimSpace(string(autoOutput)))
+		return FocusStatus{}, fmt.Errorf("read camera focus: %w", err)
 	}
 	values := parseFocusControlOutput(autoOutput)
 	autofocus, okAuto := values["focus_automatic_continuous"]
@@ -301,7 +311,7 @@ func (m *Manager) readFocusLocked(ctx context.Context) (FocusStatus, error) {
 		return FocusStatus{}, fmt.Errorf("camera did not report autofocus control")
 	}
 	absolute := 0
-	absOutput, absErr := exec.CommandContext(ctx, "v4l2-ctl", "-d", m.externalDevice, "--get-ctrl=focus_absolute").CombinedOutput()
+	absOutput, absErr := m.runV4L2(ctx, "--get-ctrl=focus_absolute")
 	if absErr == nil {
 		absoluteValues := parseFocusControlOutput(absOutput)
 		var okAbsolute bool
@@ -310,7 +320,7 @@ func (m *Manager) readFocusLocked(ctx context.Context) (FocusStatus, error) {
 			return FocusStatus{}, fmt.Errorf("camera did not report manual focus control")
 		}
 	} else if autofocus == 0 {
-		return FocusStatus{}, fmt.Errorf("read camera focus: %w: %s", absErr, strings.TrimSpace(string(absOutput)))
+		return FocusStatus{}, fmt.Errorf("read camera focus: %w", absErr)
 	}
 	return FocusStatus{Available: true, Autofocus: autofocus != 0, Absolute: absolute, Min: 0, Max: 250, Step: 5}, nil
 }

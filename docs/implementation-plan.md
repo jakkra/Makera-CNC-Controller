@@ -23,7 +23,7 @@ Under körning: Pause job. Under Pause: Start spindle (med explicit RPM), Stop s
 
 - Pause skickar `suspend` och verifierar `Pause`. Firmware tömmer rörelsekön och sparar XYZ och maskinläge innan manuella ingrepp tillåts; Sensei skickar inget spindelstopp.
 - Under Pause: höj Z, stoppa spindeln explicit, lämna CNC:n påslagen. Nästa dag: Start spindle, därefter Resume. Firmware behåller återgångspunkten även när webbsidan eller Sensei startas om; CNC-omstart raderar den.
-- Resume från Pause kräver uppmätt varvtal på minst 90 % av målet inklusive override innan firmware får återställa positionen. Start spindle verifierar samma varvtalsvillkor.
+- Efter ett avbrutet skär kräver Resume ett uppmätt varvtal på minst 90 % av målet inklusive override. Start spindle verifierar samma varvtalsvillkor. Vid en programmerad paus kan Resume tillåtas med stillastående spindel om aktuell spelare och cache har samma sökväg och MD5 och programmet startar spindeln före nästa matningsrörelse eller slutar utan sådan rörelse.
 - Realtime Hold (`!`) är separat och tillåter inte manuella rörelser; Resume från Hold använder `~`.
 - Stop spindle skickar `M5`.
 - Start spindle skickar exempelvis `M3 S10000`, aldrig bara `M3`.

@@ -67,8 +67,8 @@ func main() {
 		cameraBuiltinURL        = flag.String("camera-builtin-ws-url", "", "Z1 built-in camera WebSocket URL; defaults to ws://<fixed -machine host>:82/ws_video")
 		cameraExternalURL       = flag.String("camera-external-url", "", "fixed external camera HTTP(S) MJPEG or snapshot URL")
 		cameraExternalStatusURL = flag.String("camera-external-status-url", "", "optional fixed ustreamer /state URL to distinguish missing video from a fallback image")
-		cameraExternalMode      = flag.String("camera-external-mode", camera.ExternalModeMJPEG, "external camera mode: mjpeg (continuous stream) or snapshot (periodically refreshed image)")
-		cameraExternalDevice    = flag.String("camera-external-device", "/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_46EAAC8F-video-index0", "V4L2 device path for external camera focus controls")
+		cameraExternalMode      = flag.String("camera-external-mode", camera.ExternalModeMJPEG, "external camera format hint for HTTP clients: mjpeg or snapshot (shared streaming detects the response type)")
+		cameraExternalDevice    = flag.String("camera-external-device", proxyconfig.DefaultCameraDevice, "V4L2 device path for external camera focus controls")
 		goproEnable             = flag.Bool("gopro-enable", false, "control a GoPro HERO8 action camera (BLE wake + Wi-Fi AP) and record jobs as time-lapse")
 		goproHost               = flag.String("gopro-host", "10.5.5.9", "GoPro gpControl HTTP address on its Wi-Fi access point")
 		goproCredentialsFile    = flag.String("gopro-credentials-file", "", "file whose first line is the GoPro BLE address (enables BLE wake of the camera AP); other lines are ignored")
@@ -420,6 +420,7 @@ func main() {
 		<-sig
 		log.Print("shutting down")
 		cancel()
+		cameraMgr.Close()
 		svc.Close()
 		close(stop)
 		shutdownCtx, c := context.WithTimeout(context.Background(), 3*time.Second)

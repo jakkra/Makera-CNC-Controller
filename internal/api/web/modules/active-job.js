@@ -101,17 +101,26 @@ export function mountActiveJobRunner({
       setActiveFeedback(active.message || "Active gcode is not runnable.", "error");
       return;
     }
+    if (!active.entry?.md5) {
+      setActiveFeedback("Select the file again to load its current revision before starting.", "error");
+      return;
+    }
     if (machineActionState() !== "Idle") {
       setActiveFeedback("Machine must be Idle before running active gcode.", "error");
       return;
     }
     if (getActiveGcodePending()) return;
-    if (!confirmRef("Start " + relPath(active.path) + "?")) return;
+    const revision = { path: active.path, md5: active.entry.md5, id: active.entry.upcoming?.id || 0 };
+    if (!confirmRef("Start " + relPath(revision.path) + "?")) return;
     setActiveGcodePending("run");
     setActiveFeedback("Sending run command for " + relPath(active.path) + "...", "");
     renderActiveGcode();
     try {
-      const r = await request("/api/gcode/active/run", { method: "POST" });
+      const r = await request("/api/gcode/active/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(revision),
+      });
       const result = await r.json();
       setActiveFeedback(result.message || "Run command sent; machine confirmation was not available.", result.verified ? "ok" : "");
       clearNotice("active-gcode-run");

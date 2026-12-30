@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uwin/cnc-proxy/internal/client"
 	"github.com/uwin/cnc-proxy/internal/gcodelog"
 	"github.com/uwin/cnc-proxy/internal/machinetransport"
 	"github.com/uwin/cnc-proxy/internal/protocol"
@@ -265,6 +266,47 @@ func TestRelayForwardsControllerDownloadOnCacheMiss(t *testing.T) {
 	if len(frames) == 0 || !bytes.Equal(frames[0].Raw, raw) {
 		t.Fatalf("machine did not receive original download frame; got %s", frameSummary(frames))
 	}
+	checkTransferReleased(t, srv)
+}
+
+func TestRelayReleasesAfterMachineEndsUpload(t *testing.T) {
+	m := newFrameMachine(t)
+	m.onFrame = func(c net.Conn, f protocol.Frame) {
+		switch f.Cmd {
+		case protocol.CmdFileMD5:
+			c.Write(protocol.Encode(protocol.CmdFileView, nil))
+		case protocol.CmdFileView:
+			c.Write(protocol.Encode(protocol.CmdFileData, []byte{0, 0, 0, 1}))
+		case protocol.CmdFileData:
+			c.Write(protocol.Encode(protocol.CmdFileEnd, nil))
+		}
+	}
+	srv, addr := startRelay(t, m)
+	controller, err := client.Dial(addr, time.Second, client.WithUploadStartDelay(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controller.Close()
+	content := []byte("G21\n")
+	sum := md5.Sum(content)
+	if err := controller.Upload("/sd/gcodes/job.nc", bytes.NewReader(content), int64(len(content)), hex.EncodeToString(sum[:]), 2*time.Second, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkTransferReleased(t, srv)
+}
+
+func checkTransferReleased(t *testing.T, srv *Server) {
+	t.Helper()
+	_, release, err := srv.AcquireMachine()
+	if err != nil {
+		t.Fatalf("injection after transfer: %v", err)
+	}
+	release()
+	_, _, release, err = srv.AcquireInteractive()
+	if err != nil {
+		t.Fatalf("interactive lease after transfer: %v", err)
+	}
+	release()
 }
 
 // TestRelaySniffsGcodeIntoLog verifies that a controller's command lines and
