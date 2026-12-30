@@ -29,7 +29,7 @@ import { createGcodeLogFeature, formatLogLine, lineMatchesFilter, visibleGcodeLi
 import { beginFileAction, createFileCatalog, createFileHelpers, endFileAction, fileRowLocallyOwned, mountFilesCommands, mountFilesJobRefresh, mountFilesNavigation, mountFilesPresentation, mountFilesRows, mountFilesTransitions } from "./modules/files.js";
 import { createSettingsFeature, defaultMachineSettings, initializeResponsiveControlSections } from "./modules/settings.js";
 import { apiFileURL, basename, cleanRelPath, dirname as fileDirname, joinRelPath, parentRelPath, relPath, remotePathFromRel } from "./modules/file-paths.js";
-import { TOOL_3D_PROBE, fmtActiveTool, toolDisplayName, validToolID } from "./modules/tooling.js";
+import { fmtActiveTool, toolDisplayName, validToolID } from "./modules/tooling.js";
 import { capturedOutlinePosition as normalizeCapturedOutlinePosition } from "./modules/outline-capture.js";
 import { buildOutlineDXF as buildOutlineDXFDocument } from "./modules/outline-dxf.js";
 import { createOutlineFilesFeature } from "./modules/outline-files.js";
@@ -1393,9 +1393,8 @@ test("Overview and Jog mount one shared machine readout with work and machine co
   assert.doesNotMatch(source, /[åäö]/i);
   assert.doesNotMatch(htmlSource, /\b(Jogga|Filer|STOPP|Stegvis|Riktning)\b/);
   const ctx = buildContext([
-    "fmtActiveTool",
-    "gcodeToolMetadata", "gcodeToolLabel", "toolDisplayName", "axisValue", "machineReadoutModel",
-  ], [], { fmtCoord, fmtDashboardFeed, fmtDashboardSpindle, TOOL_3D_PROBE });
+    "gcodeToolMetadata", "gcodeToolLabel", "axisValue", "machineReadoutModel",
+  ], [], { fmtCoord, fmtDashboardFeed, fmtDashboardSpindle, fmtActiveTool, toolDisplayName });
   const model = JSON.parse(vm.runInContext(`JSON.stringify(machineReadoutModel({
     wpos: {x: 190.29, y: 192.9, z: 78.5166, a: -11070},
     mpos: {x: -1, y: -1, z: -1, a: 0},
