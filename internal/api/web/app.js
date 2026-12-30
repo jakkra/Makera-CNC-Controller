@@ -1,4 +1,5 @@
 import { mountUpNext } from "./modules/up-next.js";
+import { mountLastRun } from "./modules/last-run.js";
 import { mountOverrides } from "./modules/overrides.js";
 import { createDashboardProfiles, defaultDashboardSettings, normalizeDashboardSettings } from "./modules/dashboard-profiles.js";
 import { createLiveUpdates } from "./modules/live-updates.js";
@@ -755,10 +756,15 @@ const filesFeature = createFilesFeature({
 });
 const { renderFiles, renderJobs, scheduleFileRender, uploadFiles, doMkdir, doDelete, retryJob, discardFile, doRename, openDir, queuePendingCount } = filesFeature;
 
+let selectionVersion = 0;
 const activeJobSelection = mountActiveJobSelection({
   request,
-  setActiveSelectPendingPath: (path) => { state.activeSelectPendingPath = path; },
-  setActiveGcode: (active) => { state.activeGcode = active; },
+  getPending: () => state.activeSelectPendingPath || state.activeGcodePending,
+  setActiveSelectPendingPath: (path) => {
+    state.activeSelectPendingPath = path;
+    if (path) renderActiveGcode();
+  },
+  setActiveGcode: (active) => { selectionVersion++; state.activeGcode = active; },
   relPath,
   setActiveFeedback,
   setNotice,
@@ -769,6 +775,7 @@ const activeJobSelection = mountActiveJobSelection({
 
 const activeJobLoader = mountActiveJobLoader({
   request,
+  getSelectionVersion: () => selectionVersion,
   getActiveGcodeLoading: () => state.activeGcodeLoading,
   setActiveGcodeLoading: (loading) => { state.activeGcodeLoading = loading; },
   setActiveGcode: (active) => { state.activeGcode = active; },
@@ -781,8 +788,10 @@ const activeJobLoader = mountActiveJobLoader({
 
 const activeJobRunner = mountActiveJobRunner({
   request,
+  getLastRun: () => state.machine?.last_run,
+  readOnly: () => state.readOnly,
   getActiveGcode: () => state.activeGcode,
-  getActiveGcodePending: () => state.activeGcodePending,
+  getActiveGcodePending: () => state.activeGcodePending || state.activeSelectPendingPath,
   setActiveGcodePending: (value) => { state.activeGcodePending = value; },
   machineActionState: (...args) => machineStatus.machineActionState(...args),
   confirmRef: (message) => confirm(message),
@@ -1052,7 +1061,8 @@ activeJobView = createActiveJobView({
   documentRef: document,
   getActiveGcode: () => state.activeGcode,
   getMachine: () => state.machine,
-  getActiveGcodePending: () => state.activeGcodePending,
+  getActiveGcodePending: () => state.activeGcodePending || state.activeSelectPendingPath,
+  readOnly: () => state.readOnly,
   getFeedOverridePendingPercent: () => state.feedOverridePendingPercent,
   externalJobInfo,
   relPath,
@@ -1887,7 +1897,8 @@ function interpolateZ(x, y, samples) {
 
 
 function renderActiveGcode(...args) {
-  return activeJobView?.renderActiveGcode(...args);
+  activeJobView?.renderActiveGcode(...args);
+  lastRunUI?.render();
 }
 
 function renderActiveGcodeControls(...args) {
@@ -2190,8 +2201,8 @@ async function setFeedOverride(percent) { return setFeedOverrideOperationFn(perc
 
 function adjustFeedOverride(delta) { return adjustFeedOverrideOperationFn(delta); }
 
-function setActiveFeedback(text, kind) {
-  setStatusMessage("active-gcode", text, kind, { force: true });
+function setActiveFeedback(text, kind, options = {}) {
+  setStatusMessage("active-gcode", text, kind, { force: true, ...options });
 }
 
 function appendGcodeLine(ln) { return appendGcodeLineOperation(ln); }
@@ -2581,9 +2592,16 @@ function shouldPreserveJogPrediction(...args) { return machineReconciliation.sho
 function reconcileObservedMachineStatus(...args) { return machineReconciliation.reconcileObservedMachineStatus(...args); }
 
 let upcomingUI;
+let lastRunUI;
 let overridesUI;
 
 function init() {
+  lastRunUI = mountLastRun({
+    document, bindButtonAction, machineActionState, readOnly: () => state.readOnly,
+    getMachine: () => state.machine, getActive: () => state.activeGcode,
+    getPending: () => state.activeGcodePending, getSelecting: () => state.activeSelectPendingPath,
+    select: activeJobSelection.selectActiveGcode, run: runActiveGcode,
+  });
   overridesUI = mountOverrides({ document, request, setStatusMessage, getMachine: () => state.machine, readOnly: () => state.readOnly, afterChange: () => pollMachine() });
   upcomingUI = mountUpNext({ document, request, setStatusMessage, relPath, readOnly: () => state.readOnly, canStart: () => machineActionState() === "Idle" });
   maintenance.mount();

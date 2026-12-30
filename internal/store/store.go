@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/uwin/cnc-proxy/internal/filepolicy"
 )
 
 // Store is the durable catalog + job queue. It keeps everything in memory and
@@ -34,7 +37,7 @@ type Store struct {
 // Event notifies subscribers of a change, for pushing to the web UI.
 type Event struct {
 	Transfer        *Transfer `json:"transfer,omitempty"`
-	Kind            string    `json:"kind"` // "entry" | "job" | "active_gcode"
+	Kind            string    `json:"kind"` // "entry" | "job" | "active_gcode" | "last_run" | "reset" | "transfer"
 	Entry           *Entry    `json:"entry,omitempty"`
 	Job             *Job      `json:"job,omitempty"`
 	ActiveGcodePath string    `json:"active_gcode_path,omitempty"`
@@ -682,12 +685,15 @@ func (b *Batch) SetActiveGcodePath(path string) bool {
 }
 
 // SetExecutionContext replaces the durable machine-observed execution
-// context. It never sends a machine command and intentionally publishes no
-// store event: machine status subscriptions already carry this live state.
+// context. Unlike status ticks, a history clear or a player response can
+// change LastRun without another status observation, including while offline.
 func (b *Batch) SetExecutionContext(context ExecutionContext) bool {
 	context = normalizeExecutionContext(context)
 	if b.s.execution == context {
 		return false
+	}
+	if b.s.execution.LastRun != context.LastRun {
+		b.events = append(b.events, Event{Kind: "last_run"})
 	}
 	b.s.execution = context
 	b.markDirty()
@@ -1105,7 +1111,27 @@ func defaultUISettings() UISettings {
 	}
 }
 
+// Valid checks an observed program independently of today's catalog. The
+// original file may have been deleted, moved or replaced in the meantime.
+func (run LastRun) Valid() bool {
+	if run.ObservedAt.IsZero() || !filepolicy.IsGcodePath(run.Path) || strings.ContainsAny(run.Path, "\\\x00\r\n") {
+		return false
+	}
+	if run.MD5 == "" {
+		return true
+	}
+	if len(run.MD5) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(run.MD5)
+	return err == nil
+}
+
 func normalizeExecutionContext(in ExecutionContext) ExecutionContext {
+	if !in.LastRun.Valid() {
+		in.LastRun = LastRun{}
+	}
+	in.LastRun.MD5 = strings.ToLower(in.LastRun.MD5)
 	in.Job.Path = strings.TrimSpace(in.Job.Path)
 	in.Job.Source = strings.TrimSpace(in.Job.Source)
 	if in.Job.CurrentLine < 0 {

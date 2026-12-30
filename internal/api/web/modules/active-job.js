@@ -1,5 +1,8 @@
+import { isLastRunPreview, needsLastRunReview } from "./last-run.js";
+
 export function mountActiveJobSelection({
   request,
+  getPending = () => false,
   setActiveSelectPendingPath,
   setActiveGcode,
   relPath,
@@ -9,22 +12,28 @@ export function mountActiveJobSelection({
   renderActiveGcode,
   showTab,
 }) {
-  async function selectActiveGcode(path) {
+  async function selectActiveGcode(path, lastRun) {
+    if (getPending()) return;
     setActiveSelectPendingPath(path);
-    setActiveFeedback("Loading preview for " + relPath(path) + "...", "");
+    setActiveFeedback("Loading preview for " + relPath(path) + "...", "", { timeoutMs: 0 });
     renderFiles();
     try {
       const r = await request("/api/gcode/active", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify({ path, last_run: lastRun }),
       });
-      setActiveGcode(await r.json());
+      const active = await r.json();
+      if (lastRun && (active.path !== path || !active.preview || !active.entry?.md5 ||
+          (lastRun.current_md5 && active.entry.md5 !== lastRun.current_md5))) {
+        throw new Error("The returned preview does not match the requested file.");
+      }
+      setActiveGcode(active);
       setActiveFeedback("Preview loaded for " + relPath(path) + ".", "ok");
       showTab("active-job");
     } catch (e) {
       setActiveFeedback("Preview failed: " + e.message, "error");
-      setNotice("Select gcode failed: " + e.message, "error", "active-gcode");
+      if (!lastRun) setNotice("Select gcode failed: " + e.message, "error", "active-gcode");
     } finally {
       setActiveSelectPendingPath("");
       renderFiles();
@@ -37,6 +46,7 @@ export function mountActiveJobSelection({
 
 export function mountActiveJobLoader({
   request,
+  getSelectionVersion = () => 0,
   getActiveGcodeLoading,
   setActiveGcodeLoading,
   setActiveGcode,
@@ -59,8 +69,13 @@ export function mountActiveJobLoader({
       do {
         reloadRequested = false;
         try {
+          const version = getSelectionVersion();
           const r = await request("/api/gcode/active");
-          setActiveGcode(await r.json());
+          const active = await r.json();
+          // A delayed GET for an old selection must not replace the preview
+          // the operator just opened from Files or Last run.
+          if (version !== getSelectionVersion()) continue;
+          setActiveGcode(active);
           clearConnectivityIssue("active-gcode");
           renderActiveGcode();
           renderAttention(getMachine() || {});
@@ -78,6 +93,8 @@ export function mountActiveJobLoader({
 
 export function mountActiveJobRunner({
   request,
+  getLastRun = () => null,
+  readOnly = () => false,
   getActiveGcode,
   getActiveGcodePending,
   setActiveGcodePending,
@@ -93,6 +110,7 @@ export function mountActiveJobRunner({
 }) {
   async function runActiveGcode() {
     const active = getActiveGcode() || {};
+    if (readOnly() || getActiveGcodePending()) return;
     if (!active.path) {
       setActiveFeedback("Select an active gcode before running.", "error");
       return;
@@ -109,11 +127,19 @@ export function mountActiveJobRunner({
       setActiveFeedback("Machine must be Idle before running active gcode.", "error");
       return;
     }
-    if (getActiveGcodePending()) return;
     const revision = { path: active.path, md5: active.entry.md5, id: active.entry.upcoming?.id || 0 };
-    if (!confirmRef("Start " + relPath(revision.path) + "?")) return;
+    const last = getLastRun();
+    if (needsLastRunReview(last, active)) {
+      setActiveFeedback("Review the current file before starting.", "error");
+      return;
+    }
+    const repeat = isLastRunPreview(last, active);
+    if (repeat) revision.last_run_at = last.observed_at;
+    const file = relPath(revision.path);
+    if (!confirmRef(repeat ? "Run again from the beginning?\n" + file : "Start " + file + "?")) return;
     setActiveGcodePending("run");
-    setActiveFeedback("Sending run command for " + relPath(active.path) + "...", "");
+    if (repeat) setActiveFeedback("Checking the machine file before restarting " + relPath(active.path) + "…", "", { timeoutMs: 0 });
+    else setActiveFeedback("Sending run command for " + relPath(active.path) + "...", "");
     renderActiveGcode();
     try {
       const r = await request("/api/gcode/active/run", {
@@ -124,12 +150,14 @@ export function mountActiveJobRunner({
       const result = await r.json();
       setActiveFeedback(result.message || "Run command sent; machine confirmation was not available.", result.verified ? "ok" : "");
       clearNotice("active-gcode-run");
-      pollMachine();
+      // Keep both start controls locked until the pre-start Idle snapshot
+      // has been refreshed, even if the HTTP reply arrives before SSE.
+      await pollMachine();
       setTimeout(pollMachine, 1200);
     } catch (e) {
       appendGcodeLine({ seq: "local-" + Date.now(), dir: "recv", source: "api", text: "error: " + e.message });
       setActiveFeedback("Run failed: " + e.message, "error");
-      setNotice("Run failed: " + e.message, "error", "active-gcode-run");
+      if (!repeat) setNotice("Run failed: " + e.message, "error", "active-gcode-run");
     } finally {
       setActiveGcodePending("");
       renderActiveGcode();

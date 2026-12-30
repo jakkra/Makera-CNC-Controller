@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="styles/surface-edges.css">
 <link rel="stylesheet" href="styles/files-nav.css">
 <link rel="stylesheet" href="styles/latest-upload.css">
+<link rel="stylesheet" href="styles/last-run.css">
 <link rel="stylesheet" href="styles/tool-timeline.css">
 <link rel="stylesheet" href="styles/overrides.css">
 </head>
@@ -364,8 +365,20 @@
         <div class="active-gcode-body">
           <div class="active-gcode-head">
             <div class="active-gcode-summary">
-              <div id="active-gcode-title">No active gcode selected.</div>
-              <div id="active-gcode-meta">-</div>
+              <div class="program-heading">
+                <div>
+                  <div id="active-gcode-title">No active gcode selected.</div>
+                  <div id="active-gcode-meta">-</div>
+                </div>
+                <div data-last-run="active-job">
+                  <div class="last-run-copy" id="active-job-last-run">
+                    <span class="last-run-label">Last run</span>
+                    <span data-last-run-meta></span>
+                    <strong data-last-run-name>—</strong>
+                  </div>
+                  <button type="button" data-last-run-open disabled aria-describedby="active-job-last-run">Review</button>
+                </div>
+              </div>
               <div class="active-gcode-progress" aria-label="Active job progress">
                 <span class="active-gcode-stat"><span>Progress</span><strong id="active-gcode-progress">-</strong></span>
                 <span class="active-gcode-stat"><span>Elapsed</span><strong id="active-gcode-elapsed">-</strong></span>
@@ -917,9 +930,20 @@
   <section id="files-view" class="view" role="tabpanel" aria-labelledby="tab-files" hidden>
     <section class="page-section files-page-header">
       <div class="files-title-block">
-        <span class="files-eyebrow">Machine storage</span>
-        <h1>Programs</h1>
-        <p>Browse, upload and prepare CNC files.</p>
+        <div class="program-heading">
+          <div>
+            <span class="files-eyebrow">Machine storage</span>
+            <h1>Programs</h1>
+          </div>
+          <div data-last-run="files">
+            <div class="last-run-copy" id="files-last-run">
+              <span class="last-run-label">Last run</span>
+              <span data-last-run-meta></span>
+              <strong data-last-run-name>—</strong>
+            </div>
+            <button type="button" data-last-run-open disabled aria-describedby="files-last-run">Review</button>
+          </div>
+        </div>
       </div>
       <div class="files-toolbar">
         <label class="visually-hidden" for="filter">Filter files</label>

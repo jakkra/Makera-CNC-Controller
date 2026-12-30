@@ -1,0 +1,77 @@
+/* Keep the previous program in the heading, outside the live actions and file list. */
+.files-title-block { container: files-heading / inline-size; align-self: center; }
+.active-gcode-head { container: job-heading / inline-size; }
+.program-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px 16px;
+  align-items: center;
+}
+.program-heading > div { min-width: 0; }
+[data-last-run] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+}
+.last-run-copy {
+  grid-area: 1 / 1 / 2 / var(--last-run-copy-end, 2);
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.last-run-label {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 750;
+  line-height: 16px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.program-heading #active-gcode-title, .program-heading #active-gcode-meta,
+[data-last-run-meta], [data-last-run-name] {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+[data-last-run-meta] { color: var(--muted); font-size: 12px; line-height: 18px; }
+[data-last-run-name] {
+  grid-column: 1 / -1;
+  font: 600 14px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+[data-last-run-open] {
+  grid-area: 1 / 2;
+  height: 44px;
+  padding-inline: 8px;
+  font-weight: 600;
+  visibility: var(--last-run-action, visible);
+}
+[data-last-run-open]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[data-last-run-current],
+.active-gcode-head:has(.active-gcode-actions:is([data-machine-state="Run"], [data-machine-state="Hold"], [data-machine-state="Pause"])) {
+  --last-run-copy-end: -1;
+  --last-run-action: hidden;
+}
+
+@container files-heading (width < 500px) {
+  .files-eyebrow { display: none; }
+}
+@container files-heading (min-width: 500px) {
+  .program-heading { grid-template-columns: max-content minmax(0, 1fr); }
+  [data-last-run] { padding-left: 16px; border-left: 1px solid var(--border); }
+}
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1179px) {
+  /* Match the adjacent Upload files column. */
+  [data-last-run="files"] { grid-template-columns: minmax(0, 1fr) 124px; }
+}
+/* Use the whole header width so changes to the machine controls cannot
+   move Last run between rows. */
+@container job-heading (min-width: 600px) {
+  .program-heading { grid-template-columns: minmax(0, 1fr) min(60%, 440px); }
+  .program-heading #active-gcode-title { font-size: clamp(16px, 2cqi, 20px); line-height: 28px; }
+  [data-last-run] { padding-left: 16px; border-left: 1px solid var(--border); }
+}

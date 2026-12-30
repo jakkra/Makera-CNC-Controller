@@ -126,6 +126,7 @@ type Service struct {
 	activeProbeUnsupported bool
 	activeProbeGeneration  uint64
 	activePlayback         protocol.PlayStatus // machine identity, independent of preview selection
+	activePlaybackStatusAt time.Time           // ignore older, queued pre-start status reports
 
 	// execution is the latest machine-observed job/spindle context. It is kept
 	// independently of UI settings, and selectively checkpointed through the
@@ -193,7 +194,16 @@ func (s *Service) RunHistory() []runhistory.Run { return s.runHistory.Recent() }
 func (s *Service) Attention() attention.Snapshot { return s.attention.Snapshot() }
 
 // ClearRunHistory removes retained local run history. It never touches the machine.
-func (s *Service) ClearRunHistory() { s.runHistory.Clear() }
+func (s *Service) ClearRunHistory() error {
+	s.activeProbeMu.Lock()
+	defer s.activeProbeMu.Unlock()
+	if err := s.commitLastRun(store.LastRun{}, nil); err != nil {
+		return err
+	}
+	s.activeProbeGeneration++ // discard a player query that predates the clear
+	s.runHistory.Clear()
+	return nil
+}
 
 // Close stops Service-owned observer goroutines and waits for them to finish.
 // It does not send any machine command. Call it before removing the store's
@@ -409,6 +419,7 @@ type MachineStatus struct {
 	Progress     []float64                 `json:"progress,omitempty"`
 	Machine      []float64                 `json:"machine,omitempty"`
 	ActiveJob    *MachineJobProgress       `json:"active_job,omitempty"`
+	LastRun      *LastRunInfo              `json:"last_run"`
 	JobControl   JobControlState           `json:"job_control"`
 }
 
@@ -559,6 +570,7 @@ func (s *Service) Status() MachineStatus {
 		Progress:     st.Progress,
 		Machine:      st.Machine,
 		ActiveJob:    s.machineJobProgress(st),
+		LastRun:      s.LastRun(),
 		JobControl:   s.jobControlStateFor(st),
 	}
 }
@@ -1188,15 +1200,28 @@ func (s *Service) ImportBackup(b Backup) error {
 			b.State.Jobs[i].LastError = "backup was captured while this job was running; inspect the machine state and retry manually"
 		}
 	}
+	// Serialize restore with checkpoints. Keep the live spindle and job
+	// observations independent of any historical state in the backup.
+	s.activeProbeMu.Lock()
+	defer s.activeProbeMu.Unlock()
+	s.executionPersistMu.Lock()
+	defer s.executionPersistMu.Unlock()
+	s.executionMu.Lock()
+	defer s.executionMu.Unlock()
 	if err := s.store.Restore(b.State); err != nil {
 		return err
 	}
+	s.activeProbeGeneration++
+	s.execution.LastRun = s.store.ExecutionContext().LastRun
 	s.gcodeLog.Replace(b.GcodeLog)
 	s.runHistory.Replace(b.RunHistory)
 	return nil
 }
 
 func validateBackupState(state store.Snapshot) error {
+	if run := state.Execution.LastRun; run != (store.LastRun{}) && !run.Valid() {
+		return fmt.Errorf("%w: invalid last run in backup", ErrInvalidArgument)
+	}
 	for key, entry := range state.Entries {
 		if key != entry.Path || !filepolicy.IsGcodePath(entry.Path) {
 			return fmt.Errorf("%w: invalid catalog path %q", ErrInvalidArgument, entry.Path)
@@ -4257,33 +4282,13 @@ func (s *Service) fetchToCache(remotePath string, requireIdle bool, expectedMD5 
 		return derr
 	}
 
-	// The machine reports the MD5 of the UNCOMPRESSED content. If a .lz sidecar
-	// existed it sent compressed bytes, so the raw download won't match — in
-	// that case decompress in place. We detect this by comparing MD5s rather
-	// than guessing from magic bytes.
 	raw, err := os.ReadFile(tmp)
 	if err != nil {
 		return err
 	}
-	content := raw
-	contentMD5 := md5hex(raw)
-	remoteMD5 = strings.Trim(remoteMD5, "\x00 \t\r\n")
-	if remoteMD5 == "" {
-		remoteMD5 = expectedMD5
-	}
-	if remoteMD5 != "" && !strings.EqualFold(contentMD5, remoteMD5) {
-		var dec bytes.Buffer
-		if err := quicklz.DecompressStream(&dec, raw); err != nil {
-			return fmt.Errorf("download %q: md5 mismatch and no valid QuickLZ sidecar: %w", remote, err)
-		}
-		content = dec.Bytes()
-		contentMD5 = md5hex(content)
-		if !strings.EqualFold(contentMD5, remoteMD5) {
-			return fmt.Errorf("download %q: decompressed md5 mismatch (got %s, want %s)", remote, contentMD5, remoteMD5)
-		}
-	}
-	if expectedMD5 != "" && !strings.EqualFold(contentMD5, expectedMD5) {
-		return fmt.Errorf("download %q: active playback md5 mismatch (got %s, want %s)", remote, contentMD5, expectedMD5)
+	content, contentMD5, err := verifiedDownload(remote, raw, remoteMD5, expectedMD5)
+	if err != nil {
+		return err
 	}
 	// Write the final content atomically: stage to a sibling temp then rename,
 	// so a concurrent reader of cachePath never sees a partial file.
@@ -4327,6 +4332,32 @@ func (s *Service) fetchToCache(remotePath string, requireIdle bool, expectedMD5 
 		os.Remove(cachePath)
 	}
 	return nil
+}
+
+// The machine reports a digest of the plaintext, but may send a QuickLZ
+// sidecar. Verify the actual payload for both cached and repeat-job reads.
+func verifiedDownload(remote string, raw []byte, remoteMD5, expectedMD5 string) ([]byte, string, error) {
+	content := raw
+	contentMD5 := md5hex(raw)
+	remoteMD5 = strings.Trim(remoteMD5, "\x00 \t\r\n")
+	if remoteMD5 == "" {
+		remoteMD5 = expectedMD5
+	}
+	if remoteMD5 != "" && !strings.EqualFold(contentMD5, remoteMD5) {
+		var dec bytes.Buffer
+		if err := quicklz.DecompressStream(&dec, raw); err != nil {
+			return nil, "", fmt.Errorf("download %q: md5 mismatch and no valid QuickLZ sidecar: %w", remote, err)
+		}
+		content = dec.Bytes()
+		contentMD5 = md5hex(content)
+		if !strings.EqualFold(contentMD5, remoteMD5) {
+			return nil, "", fmt.Errorf("download %q: decompressed md5 mismatch (got %s, want %s)", remote, contentMD5, remoteMD5)
+		}
+	}
+	if expectedMD5 != "" && !strings.EqualFold(contentMD5, expectedMD5) {
+		return nil, "", fmt.Errorf("download %q: active playback md5 mismatch (got %s, want %s)", remote, contentMD5, expectedMD5)
+	}
+	return content, contentMD5, nil
 }
 
 // md5hex returns the lowercase hex MD5 of b.

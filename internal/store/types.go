@@ -142,6 +142,16 @@ type UISettings struct {
 type ExecutionContext struct {
 	Job     ExecutionJobContext     `json:"job"`
 	Spindle ExecutionSpindleContext `json:"spindle"`
+	LastRun LastRun                 `json:"last_run,omitzero"`
+}
+
+// LastRun identifies the last program the machine reported playing. A
+// controller that exposes only its player path leaves MD5 empty. ObservedAt
+// can be later than the actual start, e.g. after connecting mid-program.
+type LastRun struct {
+	Path       string    `json:"path"`
+	MD5        string    `json:"md5"`
+	ObservedAt time.Time `json:"observed_at"`
 }
 
 // ExecutionJobContext records the latest player identity/progress that was

@@ -943,7 +943,7 @@ test("active job view preserves empty state and pending control presentation", (
   view.renderActiveGcode();
 
   assert.equal(nodes.get("active-gcode-title").textContent, "No active gcode selected.");
-  assert.equal(nodes.get("active-gcode-run").disabled, false, "empty-state rendering preserves the existing run-control reset");
+  assert.equal(nodes.get("active-gcode-run").disabled, true, "an empty preview must not re-enable a pending job action");
   assert.deepEqual(workspace.classList.toggled, ["is-empty", true]);
   assert.deepEqual(calls.map(([name]) => name), ["controls", "geometry", "source", "preview", "tools", "dashboard"]);
   assert.equal(nodes.get("active-gcode-progress").textContent, "-");
@@ -8003,7 +8003,7 @@ test("active job selection preserves request and pending render lifecycle", asyn
     options: { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: "/sd/gcodes/part.nc" }) },
   }]);
   assert.deepEqual(pending, ["/sd/gcodes/part.nc", ""]);
-  assert.deepEqual(feedback, [["Loading preview for part.nc...", ""], ["Preview loaded for part.nc.", "ok"]]);
+  assert.deepEqual(feedback, [["Loading preview for part.nc...", "", { timeoutMs: 0 }], ["Preview loaded for part.nc.", "ok"]]);
   assert.deepEqual(renders, ["files", "active-job", "files", "active"]);
   assert.deepEqual(active, { path: "/sd/gcodes/part.nc", runnable: true });
   assert.deepEqual(notices, []);
@@ -8025,7 +8025,7 @@ test("active job selection preserves request and pending render lifecycle", asyn
   });
   await failed.selectActiveGcode("/sd/gcodes/broken.nc");
   assert.deepEqual(failedPending, ["/sd/gcodes/broken.nc", ""]);
-  assert.deepEqual(failedFeedback, [["Loading preview for broken.nc...", ""], ["Preview failed: offline", "error"]]);
+  assert.deepEqual(failedFeedback, [["Loading preview for broken.nc...", "", { timeoutMs: 0 }], ["Preview failed: offline", "error"]]);
   assert.deepEqual(failedNotices, [["Select gcode failed: offline", "error", "active-gcode"]]);
   assert.deepEqual(failedRenders, ["files", "files", "active"]);
 });

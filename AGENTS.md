@@ -203,6 +203,13 @@ Injection & control model (both modes — proxy alone OR with controller attache
   machine-reported playback and verified cache bytes. Never display a queued
   replacement’s toolpath as the running revision. Recheck live playback
   on the command lease before relying on program-derived defaults.
+- **Last run** in Files and Active Job comes only from observed player
+  identity. Never infer it from a selection, outgoing command, or Run state.
+  Keep the original path, optional player MD5 and observation timestamp across
+  restarts until history is cleared. Previewing must never issue play. A
+  repeat pins the exact observation via `last_run_at` and requires matching
+  preview bytes, machine file and fresh Idle on the same lease. Path-only
+  observations and replacement revisions can be reviewed as current files.
 - Keep one producer per camera source. HTTP and WebSocket consumers share
   frames. A slow viewer must never stall its peers. End producers when unused,
   respecting GoPro's short linger. Never wake the GoPro on a status poll.

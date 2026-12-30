@@ -2,6 +2,7 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
@@ -253,6 +254,42 @@ func (s *Service) clearActiveGcode(remotePath string) {
 // SelectActiveGcode selects a catalog file and parses a preview from its local
 // cache, fetching remote-only files through the existing download-on-demand path.
 func (s *Service) SelectActiveGcode(remotePath string) (ActiveGcode, error) {
+	return s.SelectActiveGcodePreview(remotePath, nil)
+}
+
+// LastRunSelection pins both the observed run and the catalog revision the
+// operator chose to preview. A later upload can make these different.
+type LastRunSelection struct {
+	store.LastRun
+	CurrentMD5 string `json:"current_md5"`
+}
+
+func (s *Service) checkLastRunSelection(request LastRunSelection, observed store.LastRun) error {
+	if observed.Path == "" || request.Path != observed.Path || request.MD5 != observed.MD5 ||
+		observed.ObservedAt.IsZero() || !request.ObservedAt.Equal(observed.ObservedAt) {
+		return fmt.Errorf("%w: the last run changed. Review it before selecting a preview", ErrActiveGcodeUnavailable)
+	}
+	st, _ := s.arb.Tracker().Current()
+	if stateMayReportActiveGcode(st.State) || len(st.Progress) > 0 {
+		return fmt.Errorf("%w: cannot replace the preview during a job", ErrActiveGcodeUnavailable)
+	}
+	return nil
+}
+
+// SelectActiveGcodePreview optionally guards a selection made from Last run.
+// Previewing does not consume an upload or issue a play command.
+func (s *Service) SelectActiveGcodePreview(remotePath string, last *LastRunSelection) (ActiveGcode, error) {
+	var before store.Entry
+	if last != nil {
+		if err := s.checkLastRunSelection(*last, s.ExecutionContext().LastRun); err != nil {
+			return ActiveGcode{}, err
+		}
+		var ok bool
+		before, ok = s.store.GetEntry(remotePath)
+		if !ok || remotePath != last.Path || !lastRunSelectable(before) || before.MD5 != last.CurrentMD5 {
+			return ActiveGcode{}, fmt.Errorf("%w: the last run file changed or is unavailable", ErrActiveGcodeUnavailable)
+		}
+	}
 	rc, entry, err := s.Open(remotePath)
 	if err != nil {
 		return ActiveGcode{}, err
@@ -264,26 +301,62 @@ func (s *Service) SelectActiveGcode(remotePath string) (ActiveGcode, error) {
 	if entry.IncompleteUpload() {
 		return ActiveGcode{}, fmt.Errorf("%w: the upload is incomplete", ErrActiveGcodeUnavailable)
 	}
-	preview, offsets, err := parseGcodePreviewWithFeed(rc, s.machineFeedProfile())
+	var reader io.Reader = rc
+	digest := md5.New()
+	if last != nil {
+		// A remote-only entry may learn its digest on download. If it differs
+		// from a known run, require an explicit preview of that new revision.
+		want := last.CurrentMD5
+		if want == "" {
+			want = last.MD5
+		}
+		if entry.Path != last.Path || !lastRunSelectable(entry) || (want != "" && !strings.EqualFold(entry.MD5, want)) ||
+			(before.CachePath != "" && before.CachePath != entry.CachePath) {
+			return ActiveGcode{}, fmt.Errorf("%w: the program changed. Review the current revision", ErrActiveGcodeUnavailable)
+		}
+		reader = io.TeeReader(rc, digest)
+	}
+	preview, offsets, err := parseGcodePreviewWithFeed(reader, s.machineFeedProfile())
 	if err != nil {
 		return ActiveGcode{}, err
 	}
-	current, ok := s.store.GetEntry(entry.Path)
-	if !ok || current.MD5 != entry.MD5 || current.CachePath != entry.CachePath || s.previewConflictsWithPlayer(current) {
-		return ActiveGcode{}, fmt.Errorf("%w: the preview no longer matches the current program", ErrActiveGcodeUnavailable)
+	if last != nil && !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), entry.MD5) {
+		return ActiveGcode{}, fmt.Errorf("%w: preview content does not match the catalog revision", ErrActiveGcodeUnavailable)
 	}
-	entry = current
 	active := activeGcodeState{Path: entry.Path, MD5: entry.MD5, Preview: preview, SourceOffsets: offsets, SelectedAt: time.Now()}
-	if err := s.store.SetActiveGcodePath(entry.Path); err != nil {
-		return ActiveGcode{}, err
-	}
-	s.activeMu.Lock()
-	s.activeGcode = active
-	s.activeMu.Unlock()
 	result := s.activeGcodeSnapshot(active, entry)
 	if result.Preview == nil {
 		return ActiveGcode{}, ErrActiveGcodeUnavailable
 	}
+	// Parsing and downloading can take long enough for a new job or a file
+	// replacement to arrive. Validate before committing either selection.
+	if last != nil {
+		s.executionMu.RLock()
+		defer s.executionMu.RUnlock()
+	}
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	if err := s.store.Batch(func(b *store.Batch) error {
+		current, ok := b.GetEntry(entry.Path)
+		if !ok || current.MD5 != entry.MD5 || current.CachePath != entry.CachePath || current.IncompleteUpload() {
+			return fmt.Errorf("%w: the preview no longer matches the current program", ErrActiveGcodeUnavailable)
+		}
+		if last != nil {
+			if err := s.checkLastRunSelection(*last, s.execution.LastRun); err != nil {
+				return err
+			}
+			if current != entry {
+				return fmt.Errorf("%w: the last run file changed while loading", ErrActiveGcodeUnavailable)
+			}
+		}
+		*result.Entry = current
+		result.Runnable, result.Message = runnableGcode(current)
+		b.SetActiveGcodePath(entry.Path)
+		return nil
+	}); err != nil {
+		return ActiveGcode{}, err
+	}
+	s.activeGcode = active
 	return result, nil
 }
 
@@ -328,8 +401,14 @@ func (s *Service) maybeLoadActiveGcodeFromMachine(st machine.Status) {
 	if st.Raw == "" {
 		return
 	}
+	// The status observer can still be draining a pre-start Idle when a
+	// synchronous play transaction has already identified the new player.
+	s.activeProbeMu.Lock()
+	if !st.ObservedAt.IsZero() && st.ObservedAt.Before(s.activePlaybackStatusAt) {
+		s.activeProbeMu.Unlock()
+		return
+	}
 	if !stateMayReportActiveGcode(st.State) {
-		s.activeProbeMu.Lock()
 		s.activeProbeGeneration++
 		s.activePlayback = protocol.PlayStatus{}
 		s.activeProbeLoaded = false
@@ -337,9 +416,9 @@ func (s *Service) maybeLoadActiveGcodeFromMachine(st machine.Status) {
 		s.activeProbeMu.Unlock()
 		return
 	}
-	model := s.store.UISettings().Machine.Learned.Identity.Model
-	playStatus := supportsMachinePlayStatus(model)
-	if !playStatus && (len(st.Progress) < 3 || !supportsMachineProgressCommand(model)) {
+	s.activeProbeMu.Unlock()
+	playStatus, supported := s.playbackQueryFor(st)
+	if !supported {
 		return
 	}
 
@@ -481,98 +560,121 @@ func supportsMachinePlayStatus(model string) bool {
 	return model == "" || strings.Contains(model, "z1")
 }
 
+func (s *Service) playbackQueryFor(st machine.Status) (playStatus, supported bool) {
+	model := s.store.UISettings().Machine.Learned.Identity.Model
+	playStatus = supportsMachinePlayStatus(model)
+	return playStatus, playStatus || (len(st.Progress) >= 3 && supportsMachineProgressCommand(model))
+}
+
+// observeStartedPlayback runs on the lease that issued play. A short job can
+// end before the background observer acquires its own lease. A sent command,
+// a selected preview and Run alone are never evidence of a particular file.
+func (s *Service) observeStartedPlayback(c *client.Conn, observed machine.Status) protocol.PlayStatus {
+	if !stateMayReportActiveGcode(observed.State) {
+		return protocol.PlayStatus{}
+	}
+	playStatus, supported := s.playbackQueryFor(observed)
+	if !supported {
+		return protocol.PlayStatus{}
+	}
+	s.activeProbeMu.Lock()
+	s.activeProbeGeneration++ // supersede any probe waiting for this same lease
+	generation := s.activeProbeGeneration
+	s.activePlaybackStatusAt = observed.ObservedAt
+	s.activePlayback = protocol.PlayStatus{}
+	s.activeProbeLoaded = false
+	s.activeProbeMu.Unlock()
+	player, _ := s.observePlaybackOnConn(c, playStatus, generation)
+	if player.Path != "" {
+		// Cache downloads acquire a separate lease, after this transaction.
+		s.startObserverTask(func() { s.fillPlaybackCache(player) })
+	}
+	return player
+}
+
 func (s *Service) loadActiveGcodeFromMachine(playStatus bool, generation uint64) {
-	loaded := false
 	defer func() {
 		s.activeProbeMu.Lock()
 		s.activeProbeInFlight = false
-		if loaded && s.activeProbeGeneration == generation {
-			s.activeProbeLoaded = true
-		}
 		s.activeProbeMu.Unlock()
 	}()
-
-	remote, expectedMD5, ok, err := s.queryMachineActiveGcode(playStatus)
-	if errors.Is(err, errMachineProgressUnsupported) {
-		s.activeProbeMu.Lock()
-		s.activeProbeUnsupported = true
-		s.activeProbeMu.Unlock()
-		return
+	var player protocol.PlayStatus
+	err := s.arb.WithMachine(false, func(c *client.Conn) error {
+		var err error
+		player, err = s.observePlaybackOnConn(c, playStatus, generation)
+		return err
+	})
+	if err == nil && player.Path != "" {
+		s.fillPlaybackCache(player)
 	}
-	if err != nil || !ok {
-		return
-	}
-	s.activeProbeMu.Lock()
-	if s.activeProbeGeneration != generation {
-		s.activeProbeMu.Unlock()
-		return
-	}
-	s.activePlayback = protocol.PlayStatus{Path: remote, MD5: expectedMD5}
-	s.activeProbeMu.Unlock()
-	if err := s.setMachineReportedActiveGcode(remote, expectedMD5); err != nil {
-		return
-	}
-	// Metadata is useful immediately. The official controller can download the
-	// active source while it is playing, so owner mode may mirror that read-only
-	// transfer into the local cache. In relay mode the official controller owns
-	// the conversation and Sensei stays a passive observer.
-	if cached, _, err := s.ReadCache(remote); err == nil {
-		cached.Close()
-		loaded = true
-		return
-	}
-	if s.arb.Mode() != session.ModeOwner {
-		loaded = true
-		return
-	}
-	if err := s.fetchToCache(remote, false, expectedMD5); err != nil {
-		// The active file remains known even if this best-effort background
-		// cache fill cannot complete. Avoid turning status updates into a
-		// repeated transfer loop while a job is in progress.
-		loaded = true
-		return
-	}
-	loaded = true
 }
 
-func (s *Service) queryMachineActiveGcode(playStatus bool) (string, string, bool, error) {
+// Both the start transaction and the background observer use this path.
+// Recheck the generation after waiting for the lease and again after reading
+// the response. A late reply cannot revive a cleared or superseded program.
+func (s *Service) observePlaybackOnConn(c *client.Conn, playStatus bool, generation uint64) (protocol.PlayStatus, error) {
+	s.activeProbeMu.Lock()
+	query := generation == s.activeProbeGeneration && !s.activeProbeLoaded && !s.activeProbeUnsupported
+	s.activeProbeMu.Unlock()
+	if !query {
+		return protocol.PlayStatus{}, nil
+	}
+	player, err := s.queryMachineActiveGcode(c, playStatus)
+	s.activeProbeMu.Lock()
+	defer s.activeProbeMu.Unlock()
+	if errors.Is(err, errMachineProgressUnsupported) {
+		s.activeProbeUnsupported = true
+		return protocol.PlayStatus{}, nil
+	}
+	if err != nil || player.Path == "" || generation != s.activeProbeGeneration || s.activeProbeLoaded {
+		return protocol.PlayStatus{}, err
+	}
+	s.activePlayback = player
+	// Preserve the real response even if the local store is temporarily
+	// unwritable. Do not latch a failed checkpoint; a later poll can retry.
+	s.activeProbeLoaded = s.setMachineReportedActiveGcode(player.Path, player.MD5) == nil
+	return player, nil
+}
+
+func (s *Service) fillPlaybackCache(player protocol.PlayStatus) {
+	if cached, _, err := s.ReadCache(player.Path); err == nil {
+		cached.Close()
+		return
+	}
+	// The controller owns transfers in relay mode. A failed best-effort
+	// download never erases playback evidence or initiates a retry loop.
+	if s.arb.Mode() == session.ModeOwner {
+		_ = s.fetchToCache(player.Path, false, player.MD5)
+	}
+}
+
+func (s *Service) queryMachineActiveGcode(c *client.Conn, playStatus bool) (protocol.PlayStatus, error) {
 	if playStatus {
-		var status protocol.PlayStatus
-		err := s.arb.WithMachine(false, func(c *client.Conn) error {
-			var e error
-			status, e = c.QueryActivePlayback(activePlaybackTimeout)
-			return e
-		})
-		if err != nil {
-			return "", "", false, err
-		}
-		if status.Path == "" {
-			return "", status.MD5, false, nil
+		status, err := c.QueryActivePlayback(activePlaybackTimeout)
+		if err != nil || status.Path == "" {
+			return protocol.PlayStatus{}, err
 		}
 		remote, err := normalizeRemote(status.Path)
-		if err != nil {
-			return "", "", false, err
+		if err != nil || !filepolicy.IsGcodePath(remote) {
+			return protocol.PlayStatus{}, nil
 		}
-		return remote, status.MD5, true, nil
+		return protocol.PlayStatus{Path: remote, MD5: status.MD5}, nil
 	}
-
-	var out string
-	err := s.arb.WithMachine(false, func(c *client.Conn) error {
-		o, e := s.sendOperatorConsole(c, "progress\n", client.GcodeOpts{
-			ExpectReply: true,
-			Cap:         gcodeReplyCap,
-		})
-		out = o
-		return e
+	out, err := s.sendOperatorConsole(c, "progress\n", client.GcodeOpts{
+		ExpectReply: true,
+		Cap:         gcodeReplyCap,
 	})
 	if machineCommandUnsupported(out, "progress") || (err != nil && machineCommandUnsupported(err.Error(), "progress")) {
-		return "", "", false, errMachineProgressUnsupported
+		return protocol.PlayStatus{}, errMachineProgressUnsupported
 	}
 	if err != nil {
-		return "", "", false, err
+		return protocol.PlayStatus{}, err
 	}
 	remote, ok := parseMachineProgressGcodePath(out)
-	return remote, "", ok, nil
+	if !ok || !filepolicy.IsGcodePath(remote) {
+		return protocol.PlayStatus{}, nil
+	}
+	return protocol.PlayStatus{Path: remote}, nil
 }
 
 func machineCommandUnsupported(out, command string) bool {
@@ -589,6 +691,14 @@ func parseMachineProgressGcodePath(out string) (string, bool) {
 		}
 		rest := strings.TrimSpace(line[len("file: "):])
 		name, _, _ := strings.Cut(rest, ",")
+		// In the firmware's "file: <path>, 42 % complete, elapsed time:"
+		// format the separator before the percentage follows the entire
+		// filename. A comma in that name must not identify another file.
+		if end := strings.LastIndexByte(rest, '%'); end >= 0 {
+			if separator := strings.LastIndexByte(rest[:end], ','); separator >= 0 {
+				name = rest[:separator]
+			}
+		}
 		remote, err := normalizeRemote(strings.TrimSpace(name))
 		if err != nil {
 			return "", false
@@ -603,6 +713,11 @@ func (s *Service) setMachineReportedActiveGcode(remotePath, expectedMD5 string) 
 	if err != nil {
 		return err
 	}
+	expectedMD5 = strings.ToLower(expectedMD5)
+	run := store.LastRun{Path: remote, MD5: expectedMD5, ObservedAt: time.Now().UTC()}
+	if !run.Valid() {
+		return fmt.Errorf("%w: invalid machine player identity", ErrInvalidArgument)
+	}
 	// B7 reports the active file's content MD5. When it matches a persisted
 	// cache entry, that is stronger evidence than the Z1 startup fallback based
 	// on directory size alone and is safe to use even while the machine is busy
@@ -616,7 +731,7 @@ func (s *Service) setMachineReportedActiveGcode(remotePath, expectedMD5 string) 
 			cacheVerified = true
 		}
 	}
-	return s.store.Batch(func(b *store.Batch) error {
+	return s.commitLastRun(run, func(b *store.Batch) {
 		if entry, ok := b.GetEntry(remote); !ok {
 			b.PutEntry(store.Entry{
 				Path:       remote,
@@ -650,7 +765,6 @@ func (s *Service) setMachineReportedActiveGcode(remotePath, expectedMD5 string) 
 			b.PutEntry(entry)
 		}
 		b.SetActiveGcodePath(remote)
-		return nil
 	})
 }
 
@@ -823,6 +937,12 @@ func (s *Service) confirmedActiveEntry(revision UpcomingAction) (store.Entry, er
 		s.store.ActiveGcodePath() != revision.Path {
 		return store.Entry{}, fmt.Errorf("%w: selected program changed; review it before starting", ErrActiveGcodeUnavailable)
 	}
+	if revision.LastRunAt != nil {
+		last := s.ExecutionContext().LastRun
+		if last.Path != entry.Path || !last.ObservedAt.Equal(*revision.LastRunAt) || !strings.EqualFold(last.MD5, entry.MD5) {
+			return store.Entry{}, fmt.Errorf("%w: last run changed; review the program before starting", ErrActiveGcodeUnavailable)
+		}
+	}
 	if runnable, message := runnableGcode(entry); !runnable {
 		return store.Entry{}, fmt.Errorf("%w: %s", ErrActiveGcodeUnavailable, message)
 	}
@@ -832,46 +952,16 @@ func (s *Service) confirmedActiveEntry(revision UpcomingAction) (store.Entry, er
 // RunActiveGcodeRevision never substitutes another tab's selection for the
 // confirmed path. Recheck after waiting for the serialized machine transaction.
 func (s *Service) RunActiveGcodeRevision(revision UpcomingAction) (MachineActionResult, error) {
-	path := revision.Path
-	entry, err := s.confirmedActiveEntry(revision)
-	if err != nil {
-		return MachineActionResult{Action: "run_gcode", Path: path, Message: err.Error()}, err
+	return s.RunActiveGcodeRevisionContext(context.Background(), revision)
+}
+
+// RunActiveGcodeRevisionContext lets the browser withdraw a start while the
+// machine file is being checked. Complete any active transfer on the wire.
+func (s *Service) RunActiveGcodeRevisionContext(ctx context.Context, revision UpcomingAction) (MachineActionResult, error) {
+	if _, err := s.confirmedActiveEntry(revision); err != nil {
+		return MachineActionResult{Action: "run_gcode", Path: revision.Path, Message: err.Error()}, err
 	}
-	if u := entry.Upcoming; u.ID != 0 && !u.ReadyAt.IsZero() && entry.Sync == store.Synced && entry.CacheState == store.CacheReady {
-		return s.startUpcoming(revision, true)
-	}
-	display := "play " + path
-	check := func(c *client.Conn) error {
-		entry, err := s.confirmedActiveEntry(revision)
-		if err != nil || !isAlignmentProgram(path) {
-			return err
-		}
-		setup, err := readAlignmentSetup(entry)
-		if err != nil {
-			return err
-		}
-		st, err := s.queryRecoveryStatus(c)
-		if err != nil {
-			return err
-		}
-		if st.State != machine.Idle {
-			return session.ErrNotIdle
-		}
-		return setup.verify(st)
-	}
-	out, err := s.sendCheckedConsoleMachineAction(display, protocol.PlayLine(path), check)
-	res := MachineActionResult{
-		Action:  "run_gcode",
-		Path:    path,
-		Command: display,
-		Output:  out,
-		Message: "Run command sent for " + path + "; machine confirmation was not available.",
-	}
-	if err != nil {
-		res.Message = err.Error()
-		return res, err
-	}
-	return res, nil
+	return s.startProgram(ctx, revision, true)
 }
 
 func validCurrentToolID(toolID int) bool {
@@ -1327,37 +1417,6 @@ func finiteAxisValue(values machine.AxisValues, axis string) (float64, bool) {
 	}
 	v, ok := values[strings.ToLower(axis)]
 	return v, ok && !math.IsNaN(v) && !math.IsInf(v, 0)
-}
-
-func (s *Service) sendConsoleMachineAction(displayLine, wireLine string) (string, error) {
-	return s.sendCheckedConsoleMachineAction(displayLine, wireLine, nil)
-}
-
-func (s *Service) sendCheckedConsoleMachineAction(displayLine, wireLine string, check func(*client.Conn) error) (string, error) {
-	if check == nil {
-		s.gcodeLog.Append(gcodelog.DirSend, gcodelog.SourceAPI, displayLine)
-	}
-	var out string
-	err := s.arb.WithMachine(true, func(c *client.Conn) error {
-		if check != nil {
-			if err := check(c); err != nil {
-				return err
-			}
-			s.gcodeLog.Append(gcodelog.DirSend, gcodelog.SourceAPI, displayLine)
-		}
-		o, e := s.sendOperatorConsole(c, ensureWireLine(wireLine), client.GcodeOpts{Cap: gcodeReplyCap})
-		out = o
-		return e
-	})
-	if out != "" {
-		s.gcodeLog.Append(gcodelog.DirRecv, gcodelog.SourceAPI, out)
-	}
-	if err != nil {
-		s.gcodeLog.Append(gcodelog.DirRecv, gcodelog.SourceAPI, "error: "+err.Error())
-	} else if out == "" {
-		s.gcodeLog.Append(gcodelog.DirRecv, gcodelog.SourceAPI, "sent: no reply observed")
-	}
-	return out, err
 }
 
 func (s *Service) sendToolMachineAction(displayLine, wireLine string) (string, error) {

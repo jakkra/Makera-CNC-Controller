@@ -154,7 +154,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/gcode/active/segments", s.getActiveGcodeSegments)
 	mux.HandleFunc("GET /api/gcode/active/source", s.getActiveGcodeSource)
 	mux.HandleFunc("POST /api/gcode/active", s.selectActiveGcode)  // body: {path}
-	mux.HandleFunc("POST /api/gcode/active/run", s.runActiveGcode) // body: {path, md5, id}
+	mux.HandleFunc("POST /api/gcode/active/run", s.runActiveGcode) // body: {path, md5, id, last_run_at?}
 	mux.HandleFunc("POST /api/gcode/active/paused-command", s.runPausedJobCommand)
 	mux.HandleFunc("POST /api/tool/current", s.setCurrentTool)         // body: {tool_id}
 	mux.HandleFunc("POST /api/tool/change", s.changeTool)              // body: {tool_id}
@@ -277,7 +277,10 @@ func (s *Server) testNotification(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clearRuns(w http.ResponseWriter, r *http.Request) {
-	s.svc.ClearRunHistory()
+	if err := s.svc.ClearRunHistory(); err != nil {
+		s.mapError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
 
@@ -707,7 +710,8 @@ func (s *Server) runPausedJobCommand(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) selectActiveGcode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path string `json:"path"`
+		Path    string                    `json:"path"`
+		LastRun *service.LastRunSelection `json:"last_run,omitempty"`
 	}
 	if !s.decodeJSON(w, r, &body) {
 		return
@@ -716,7 +720,7 @@ func (s *Server) selectActiveGcode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "path required")
 		return
 	}
-	active, err := s.svc.SelectActiveGcode(body.Path)
+	active, err := s.svc.SelectActiveGcodePreview(body.Path, body.LastRun)
 	if err != nil {
 		s.mapError(w, err)
 		return
@@ -733,7 +737,7 @@ func (s *Server) runActiveGcode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "path and md5 of the confirmed program are required")
 		return
 	}
-	res, err := s.svc.RunActiveGcodeRevision(revision)
+	res, err := s.svc.RunActiveGcodeRevisionContext(r.Context(), revision)
 	if err != nil {
 		s.mapError(w, err)
 		return
@@ -1082,8 +1086,15 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	// Send an initial snapshot so a fresh client is immediately consistent.
 	// Subscriptions are already active, so lines logged from here on arrive as
 	// gcode events; duplicates against the snapshot are detectable by seq.
+	initial := s.svc.Status()
+	lastRun := initial.LastRun
 	snap := map[string]any{
-		"machine": s.machineStatus(),
+		"machine": s.withNetworkStatus(initial),
+	}
+	sendMachine := func() {
+		status := s.svc.Status()
+		lastRun = status.LastRun
+		sendEvent(w, "machine", s.withNetworkStatus(status))
 	}
 	var upcoming service.UpcomingState
 	if includeUpcoming {
@@ -1111,6 +1122,19 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		case ev, ok := <-ch:
 			if !ok {
 				return
+			}
+			// A player response, history clear or file replacement can
+			// change the shortcut even without another CNC status frame.
+			if ev.Kind == "last_run" || ev.Kind == "reset" ||
+				(ev.Kind == "entry" && ev.Entry != nil && lastRun != nil && ev.Entry.Path == lastRun.Path) {
+				current := s.svc.LastRun()
+				if (lastRun == nil) != (current == nil) || (current != nil && *current != *lastRun) {
+					sendMachine()
+					flusher.Flush()
+				}
+				if ev.Kind == "last_run" {
+					continue
+				}
 			}
 			if includeUpcoming && (ev.Kind == "entry" || ev.Kind == "reset") {
 				upcoming = s.svc.Upcoming()
@@ -1146,7 +1170,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			sendEvent(w, "machine", s.machineStatus())
+			sendMachine()
 			if includeUpcoming {
 				previous := upcoming.OfferID
 				s.svc.RefreshUpcomingOffer(&upcoming)
@@ -1215,7 +1239,10 @@ func (s *Server) prepareJobAction(w http.ResponseWriter, r *http.Request) (func(
 
 // Keep the same machine contract on REST, initial snapshots and live SSE.
 func (s *Server) machineStatus() any {
-	st := s.svc.Status()
+	return s.withNetworkStatus(s.svc.Status())
+}
+
+func (s *Server) withNetworkStatus(st service.MachineStatus) any {
 	if s.networkStatus == nil {
 		return st
 	}

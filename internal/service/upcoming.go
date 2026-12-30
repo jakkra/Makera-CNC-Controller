@@ -1,7 +1,12 @@
 package service
 
 import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"path"
 	"sort"
 	"strings"
@@ -106,10 +111,11 @@ func (s *Service) offerRemaining(u store.UpcomingProgram) time.Duration {
 }
 
 type UpcomingAction struct {
-	ID        int64  `json:"id"`
-	Path      string `json:"path"`
-	MD5       string `json:"md5"`
-	FromOffer bool   `json:"from_offer"`
+	ID        int64      `json:"id"`
+	Path      string     `json:"path"`
+	MD5       string     `json:"md5"`
+	FromOffer bool       `json:"from_offer"`
+	LastRunAt *time.Time `json:"last_run_at,omitempty"`
 }
 
 func (s *Service) consumeUpcoming(action UpcomingAction, start bool) error {
@@ -138,18 +144,45 @@ func (s *Service) RemoveUpcoming(action UpcomingAction) error {
 }
 
 func (s *Service) StartUpcoming(action UpcomingAction) (MachineActionResult, error) {
-	return s.startUpcoming(action, false)
+	if action.LastRunAt != nil {
+		return MachineActionResult{}, fmt.Errorf("%w: review the last run before starting", ErrInvalidArgument)
+	}
+	return s.startProgram(context.Background(), action, false)
 }
 
-func (s *Service) startUpcoming(action UpcomingAction, requireSelection bool) (MachineActionResult, error) {
+// startProgram shares the final machine checks and the single play write for
+// a selected preview and a specific Up next claim. Only a selected preview
+// can be confirmed as a repeat of the last observed run.
+func (s *Service) startProgram(ctx context.Context, action UpcomingAction, requireSelection bool) (MachineActionResult, error) {
 	result := MachineActionResult{Action: "run_gcode", Path: action.Path}
-	err := s.arb.WithMachine(true, func(c *client.Conn) error {
+	withMachine := s.arb.WithMachine
+	if action.LastRunAt != nil {
+		withMachine = s.arb.TryWithMachine
+	}
+	err := withMachine(true, func(c *client.Conn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		st, err := s.queryRecoveryStatus(c)
 		if err != nil {
 			return err
 		}
 		if st.State != machine.Idle {
 			return session.ErrNotIdle
+		}
+		if action.LastRunAt != nil {
+			if err := s.verifyRepeatProgram(c, action); err != nil {
+				return err
+			}
+			// A Z1 transfer can take time. Recheck Idle and the alignment
+			// setup against a fresh report after the transfer.
+			st, err = s.queryRecoveryStatus(c)
+			if err != nil {
+				return err
+			}
+			if st.State != machine.Idle {
+				return session.ErrNotIdle
+			}
 		}
 		if isAlignmentProgram(action.Path) {
 			entry, ok := s.store.GetEntry(action.Path)
@@ -166,30 +199,89 @@ func (s *Service) startUpcoming(action UpcomingAction, requireSelection bool) (M
 		}
 		// Claim the specific revision durably before issuing play, including when the
 		// outcome of the write is ambiguous. Another tab cannot replay the claim.
+		claim := !requireSelection
 		if requireSelection {
-			if _, err := s.confirmedActiveEntry(action); err != nil {
+			entry, err := s.confirmedActiveEntry(action)
+			if err != nil {
 				return err
 			}
+			claim = entry.Upcoming.ID != 0 && !entry.Upcoming.ReadyAt.IsZero() && entry.Sync == store.Synced && entry.CacheState == store.CacheReady
 		}
-		if err := s.consumeUpcoming(action, true); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if claim {
+			if err := s.consumeUpcoming(action, true); err != nil {
+				return err
+			}
 		}
 		display := "play " + action.Path
 		s.gcodeLog.Append(gcodelog.DirSend, gcodelog.SourceAPI, display)
 		result.Command = display
 		result.Output, err = s.sendOperatorConsole(c, ensureWireLine(protocol.PlayLine(action.Path)), client.GcodeOpts{Cap: gcodeReplyCap})
-		if err != nil {
-			return err
-		}
 		if result.Output != "" {
 			s.gcodeLog.Append(gcodelog.DirRecv, gcodelog.SourceAPI, result.Output)
 		}
-		result.Message = "Start command sent for " + action.Path + "; playback unconfirmed."
-		if observed, err := s.queryRecoveryStatus(c); err == nil && observed.State == machine.Run {
-			result.Verified = true
-			result.Message = "Machine running after start of " + action.Path + "."
+		if err != nil {
+			s.gcodeLog.Append(gcodelog.DirRecv, gcodelog.SourceAPI, "error: "+err.Error())
+			return err
+		}
+		if result.Output == "" {
+			s.gcodeLog.Append(gcodelog.DirRecv, gcodelog.SourceAPI, "sent: no reply observed")
+		}
+		result.Message = "Run command sent for " + action.Path + "; machine confirmation was not available."
+		if observed, err := s.queryRecoveryStatus(c); err == nil && stateMayReportActiveGcode(observed.State) {
+			player := s.observeStartedPlayback(c, observed)
+			if observed.State == machine.Run && player.Path == action.Path && strings.EqualFold(player.MD5, action.MD5) {
+				result.Verified = true
+				result.Message = "Machine running " + action.Path + "."
+			}
 		}
 		return nil
 	})
+	if err != nil {
+		result.Message = err.Error()
+	}
 	return result, err
+}
+
+// Verify both the preview and the machine file. Catalog metadata alone
+// cannot detect a same-size edit made outside Sensei on a Z1.
+func (s *Service) verifyRepeatProgram(c *client.Conn, action UpcomingAction) error {
+	if _, err := s.confirmedActiveEntry(action); err != nil {
+		return err
+	}
+	rc, entry, err := s.ReadCache(action.Path)
+	if err != nil {
+		return fmt.Errorf("%w: reopen the last program to load its preview: %w", ErrActiveGcodeUnavailable, err)
+	}
+	defer rc.Close()
+	hash := md5.New()
+	n, err := io.Copy(hash, rc)
+	if err != nil || n != entry.Size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), action.MD5) {
+		return fmt.Errorf("%w: cached program does not match the last run", ErrActiveGcodeUnavailable)
+	}
+	var digest string
+	if supportsMachineProgressCommand(s.store.UISettings().Machine.Learned.Identity.Model) {
+		digest, err = c.Md5(action.Path, activePlaybackTimeout)
+	} else {
+		// Z1 does not answer md5sum. Finish the normal download handshake
+		// to leave the parser ready for the next command. No bytes are published.
+		var wire bytes.Buffer
+		digest, _, err = c.Download(action.Path, &wire, downloadTimeout, nil)
+		if err == nil {
+			_, digest, err = verifiedDownload(action.Path, wire.Bytes(), digest, "")
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: cannot verify the last program on the machine: %w", ErrActiveGcodeUnavailable, err)
+	}
+	digest = strings.ToLower(strings.Trim(digest, "\x00 \t\r\n"))
+	if !strings.EqualFold(digest, action.MD5) {
+		if err := s.noteChangedMachineFile(entry, digest); err != nil {
+			return fmt.Errorf("%w: machine file changed and the catalog could not be refreshed: %w", ErrActiveGcodeUnavailable, err)
+		}
+		return fmt.Errorf("%w: machine file differs from the last run. Review the current file before starting", ErrActiveGcodeUnavailable)
+	}
+	return nil
 }

@@ -1,11 +1,14 @@
 // Active Job presentation. This module projects the current active-job state
 // onto existing nodes; it does not fetch data or send machine commands.
 
+import { needsLastRunReview } from "./last-run.js";
+
 export function createActiveJobView({
   documentRef = globalThis.document,
   getActiveGcode = () => ({}),
   getMachine = () => ({}),
   getActiveGcodePending = () => "",
+  readOnly = () => false,
   getFeedOverridePendingPercent = () => null,
   externalJobInfo = () => null,
   relPath = (value) => value || "",
@@ -70,7 +73,9 @@ export function createActiveJobView({
     if (!active.path) {
       title.textContent = external ? external.title : "No active gcode selected.";
       meta.textContent = external ? external.detail : "-";
-      run.disabled = false;
+      title.title = title.textContent;
+      meta.title = meta.textContent;
+      run.disabled = readOnly() || !!getActiveGcodePending();
       setSoftDisabled(run, true);
       ensureActiveGcodeGeometry(null);
       ensureActiveGcodeSource(null);
@@ -98,11 +103,13 @@ export function createActiveJobView({
       preview.has_4axis ? "4-axis" : "",
       tools,
     ].filter(Boolean).join(" | ");
+    title.title = title.textContent;
+    meta.title = meta.textContent;
     renderProgramToolLists(preview, machine);
     const machineReady = machineActionState() === "Idle";
     const pending = getActiveGcodePending();
-    run.disabled = !!pending;
-    setSoftDisabled(run, !pending && (!active.runnable || !machineReady));
+    run.disabled = readOnly() || !!pending;
+    setSoftDisabled(run, !pending && (!active.runnable || !machineReady || needsLastRunReview(machine.last_run, active)));
     renderActiveJobProgress(live, preview);
     drawGcodePreview(renderedPreview, live);
     renderDashboard();
@@ -143,8 +150,8 @@ export function createActiveJobView({
     feedIncrease.disabled = pending || !hasFeedOverride || roundedFeedOverride >= 200;
     feedReset.disabled = pending || roundedFeedOverride === 100;
     raise.disabled = pending;
-    run.disabled = pending;
-    if (!pending) setSoftDisabled(run, !active?.runnable || machineState !== "Idle");
+    run.disabled = readOnly() || pending;
+    if (!pending) setSoftDisabled(run, !active?.runnable || machineState !== "Idle" || needsLastRunReview(getMachine()?.last_run, active));
     renderJobControls();
   }
 

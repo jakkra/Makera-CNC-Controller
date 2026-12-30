@@ -670,6 +670,40 @@ entry. **Queue facing program** adds a separate program to **Up next**. It
 pauses at Safe Z after the tool change for confirmation of work zero, tool
 length, and clamp clearance before starting the spindle.
 
+### Running the last program again
+
+Find **Last run** at the top of **Files** or **Active Job**. It shows the
+file and the time Sensei observed it playing. Use **Review** to open its
+preview in Active Job. If that exact version is already selected and the
+machine is Idle, choose **Run again** in either view and confirm the filename.
+The program starts from the beginning. Check the stock, clamps, tool and
+work zero before confirming.
+
+Sensei remembers the most recent file identified by the machine player
+across restarts. Clearing run history also clears this shortcut. Previewing a
+file or sending a start command alone doesn't update it. Older history has
+no reliable file identity, and a short job can finish before the machine
+reports its name.
+
+- **File changed** offers **Preview current**. Review the replacement and use
+  the ordinary start confirmation. Sensei doesn't keep a separate copy of the
+  old program for replay.
+- **Version unknown** means the machine reported a path without a checksum.
+  Review the current file before using the ordinary start action.
+- **Unavailable** means the path is missing or isn't ready for review, for
+  example while an upload is pending.
+
+For **Run again**, Sensei checks both the cached preview bytes and the
+machine file before sending a single play command. Z1 and unidentified
+machines require a download for verification, which can take time on large
+files. A mismatch stops the repeat.
+
+API clients can read `last_run` in the machine snapshot. To open it, send
+`path` and a `last_run` object containing `path`, `md5`, `observed_at` and
+`current_md5` to `POST /api/gcode/active`. To repeat an exact match, include
+the original `observed_at` string as `last_run_at` with the usual start
+fields below. Preserve its full timestamp precision.
+
 ### Starting uploaded programs
 
 Uploads from the API, browser, and WebDAV share the **Up next** list in Files.
@@ -684,8 +718,9 @@ off the list and leaves the file on the machine.
 and `entry.upcoming.id` (zero if absent) as JSON fields `path`, `md5` and `id`
 to `POST /api/gcode/active/run`. Empty requests and stale confirmations are
 rejected. If another tab changes the selection or replaces the file, reload
-and review the preview before starting. This check covers the local catalog
-revision. It cannot certify an unobserved out-of-band machine edit.
+and review the preview before starting. Ordinary starts check the local
+catalog revision. Only a confirmed **Run again** also checks for an
+out-of-band machine edit immediately before starting.
 
 Controller tabs show machine-transfer progress in the bottom bar. After a
 program transfers, a fresh Idle machine can offer **Start job** for 30
