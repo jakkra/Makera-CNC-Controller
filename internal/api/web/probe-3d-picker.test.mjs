@@ -12,7 +12,7 @@ const selectMarkup = html.slice(html.indexOf('<select id="probe-3d-kind"'), html
 const selectKinds = [...selectMarkup.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
 
 test("every 3D probe select option round-trips through the visual picker", () => {
-  assert.equal(selectKinds.length, 14);
+  assert.equal(selectKinds.length, 18);
   const pickerKinds = [];
   for (const category of PROBE_3D_CATEGORIES) {
     for (const variant of probe3DVariants(category.id)) pickerKinds.push(probe3DKindFromParts(category.id, variant.id));
@@ -38,10 +38,23 @@ test("the Community compatibility routine places the probe above the top face be
 
 test("3D probe diagrams render every operation with the live offset values", () => {
   for (const kind of selectKinds) {
-    const svg = probe3DDiagramSVG(kind, { x: 12.5, y: 7, z: 3 });
+    const svg = probe3DDiagramSVG(kind, { x: 12.5, y: 7, z: 3, travel: 6.5, diameter: 2 });
     assert.match(svg, /^<svg [^>]*role="img"/);
     assert.match(svg, /TOP VIEW/);
     const { category, variant } = probe3DKindParts(kind);
+    if (category === "edge") {
+      const axis = variant[0].toUpperCase();
+      const name = variant.toUpperCase().replace("-", "−");
+      assert.ok(svg.includes(`Probe ${name} toward the stock`));
+      assert.equal(svg.split(`>${axis}0<`).length, 3, "the zero is at the face in both views");
+      assert.match(svg, /Max 6\.5 mm/);
+      assert.match(svg, /Ø 2 mm/);
+      assert.doesNotMatch(svg, /X 12\.5|Y 7|Z 3/);
+      const placement = probe3DPlacement(kind);
+      assert.ok(placement.sets.startsWith(`Sets ${axis} zero at the edge`));
+      assert.ok(placement.start.includes(`moves ${name} toward the stock`));
+      continue;
+    }
     if (variant !== "y") assert.match(svg, /X 12\.5/, kind);
     if (variant !== "x") assert.match(svg, /Y 7/, kind);
     if (category === "bore_pocket") assert.doesNotMatch(svg, /Z 3/, kind);

@@ -162,6 +162,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tool/drop", s.dropCurrentTool)           // runs M6T-1
 	mux.HandleFunc("POST /api/tool/calibrate", s.calibrateCurrentTool) // starts M491
 	mux.HandleFunc("POST /api/probe/edge", s.probeEdge)
+	mux.HandleFunc("POST /api/probe/edge/zero", s.probeEdgeZero)
 	mux.HandleFunc("POST /api/probe/flatten-a", s.measureFlattenA)
 	mux.HandleFunc("POST /api/probe/flatten-a/apply", s.applyFlattenA)
 	mux.HandleFunc("POST /api/probe/z", s.probeZ)                       // one serialized Z probe
@@ -517,6 +518,19 @@ func (s *Server) probeEdge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.svc.ProbeEdge(body)
+	if err != nil {
+		s.mapError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) probeEdgeZero(w http.ResponseWriter, r *http.Request) {
+	var body service.ProbeEdgeRequest
+	if !s.decodeJSON(w, r, &body) {
+		return
+	}
+	result, err := s.svc.ProbeEdgeZero(body)
 	if err != nil {
 		s.mapError(w, err)
 		return

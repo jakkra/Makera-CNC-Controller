@@ -43,6 +43,7 @@ import { createUISettingsFeature } from "./modules/ui-settings.js";
 import { createOutlineView } from "./modules/outline-view.js";
 import { createProbeConfirmation } from "./modules/probe-confirm.js";
 import { createOriginProbing } from "./modules/origin-probing.js";
+import { probe3DEdgeDirection } from "./modules/probe-3d-picker.js";
 import { createNavigationFeature, viewTabFromURL, syncViewTabURL } from "./modules/navigation.js";
 import { defaultSurfaceViewPreferences, isSurfaceKiosk, loadSurfaceViewPreferences, saveSurfaceViewPreferences, surfaceJogOptionsSummary, surfaceQuickActionState, surfaceStepDistance, surfaceStepUnit } from "./modules/surface-jog.js";
 import { createSurfaceRouting, externalJobState } from "./modules/surface-routing.js";
@@ -1122,6 +1123,7 @@ const jogEventCallbacks = [
 function buildContext(functionNames, constNames = [], globals = {}) {
   const context = vm.createContext({
     surfaceControlValues: new WeakMap(),
+    probe3DEdgeDirection,
     documentRef: globals.document,
     computeMobileJogAxisForResponse,
     computeMobileWorkAreaJogAxes,
@@ -8363,14 +8365,15 @@ test("3D probe popup exposes the warning and disables Probe for a predicted conf
     ["probe-3d-z", element({ value: "2" })],
     ["probe-3d-diameter", element({ value: "2" })],
     ["probe-3d-note", element({ textContent: "" })],
-    ["probe-3d-preflight", element({ textContent: "" })],
+    ["probe-3d-modal", element({ open: true })],
     ["probe-3d-run", element({ textContent: "" })],
     ["probe-3d-cancel", element()],
     ["probe-3d-close", element()],
   ]);
   const warning = "Soft-limit risk: X target -302.725 mm is below learned minimum -302.000 mm.";
-  const pickerRenders = [];
+  const pickerRenders = [], messages = [];
   const ctx = buildContext(["renderProbe3DForm"], [], {
+    setStatusMessage: (...args) => messages.push(args),
     state: { jog: { probe3DPending: false } },
     document: { getElementById: (id) => elements.get(id) || null },
     probe3DFieldRules: () => ({ x: true, y: true, z: true, note: "Probe note." }),
@@ -8380,10 +8383,10 @@ test("3D probe popup exposes the warning and disables Probe for a predicted conf
     setElementBusy: () => {},
   });
   vm.runInContext("renderProbe3DForm()", ctx);
-  assert.equal(elements.get("probe-3d-preflight").textContent, warning);
+  assert.deepEqual(messages[0].slice(0, 3), ["probe-3d-limit", warning, "error"]);
   assert.equal(elements.get("probe-3d-run").disabled, true);
   assert.equal(attrs.get("aria-hidden"), "false");
-  assert.ok(toggles.some(([name, active]) => name === "is-visible" && active));
+  assert.ok(!toggles.some(([name, active]) => name === "is-visible" && active));
   assert.deepEqual(JSON.parse(JSON.stringify(pickerRenders)), [{ kind: "boss_block", values: { x: "50", y: "50", z: "2" }, community: false, pending: false }]);
 });
 
@@ -8419,7 +8422,7 @@ test("3D probe action sends the selected controller workflow", async () => {
       hasPendingOriginOperation: () => false,
       machineReadyForOriginSet: () => true,
       is3DProbeToolActive: () => true,
-      probe3DTravelPreflight: () => ({ blocked: false, warning: "" }),
+      probe3DPreflightFromControls: () => ({ blocked: false, warning: "" }),
       probe3DLearnedTravelBounds: () => ({}),
       setOriginFeedback: (...args) => feedback.push(args),
       renderJog: () => {},
@@ -8482,7 +8485,7 @@ test("3D probe action does not submit a predicted soft-limit conflict", async ()
       hasPendingOriginOperation: () => false,
       machineReadyForOriginSet: () => true,
       is3DProbeToolActive: () => true,
-      probe3DTravelPreflight: () => ({ blocked: true, warning }),
+      probe3DPreflightFromControls: () => ({ blocked: true, warning }),
       probe3DLearnedTravelBounds: () => ({}),
       setOriginFeedback: (...args) => feedback.push(args),
       renderProbe3DForm: () => {},

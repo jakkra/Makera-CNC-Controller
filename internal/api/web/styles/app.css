@@ -661,9 +661,26 @@
   .tap-origin-panel { grid-column: 1 / -1; min-width: 0; display: grid; gap: 14px; align-items: stretch; }
   .origin-action-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 6px; }
   .origin-action-grid button { min-height: var(--tap-control-h); white-space: nowrap; }
+  #probe-edge-modal { width: min(528px, calc(100vw - 24px)); --probe-3d-control-h: 44px; --probe-3d-label-h: 16px; }
+  #probe-edge-modal .machine-settings-modal-body { padding: 12px; gap: 8px; }
+  #probe-edge-modal .probe-3d-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #probe-edge-direction { width: 100%; min-width: 0; height: var(--probe-3d-control-h); }
+  .probe-edge-diagram { display: grid; grid-template-columns: minmax(0, 184fr) minmax(0, 160fr); gap: 12px; align-items: center; min-width: 0; }
+  .probe-edge-diagram svg { display: block; width: 100%; height: auto; min-width: 0; }
+  .probe-edge-contact { fill: var(--accent); stroke: var(--bg); stroke-width: 1; }
+  .probe-edge-key-contact { background: radial-gradient(circle, var(--accent) 0 4px, transparent 4.5px); }
+  .probe-edge-ink { fill: var(--text); font-size: 12px; font-weight: 650; }
+  .probe-edge-number { fill: var(--panel); stroke: var(--muted); stroke-width: 1; }
+  .probe-edge-point.is-current .probe-edge-number { fill: var(--warn); stroke: var(--warn); }
+  .probe-edge-point.is-current .probe-edge-ink { fill: var(--bg); }
+  @media (max-width: 399px) {
+    #probe-edge-diagram { grid-template-columns: 1fr; gap: 8px; }
+    #probe-edge-diagram svg { height: 156px; }
+    #probe-edge-modal .p3d-legend { gap: 4px 8px; }
+  }
   #probe-edge-placement, .probe-edge-result { margin: 0; }
   .probe-edge-result { font-variant-numeric: tabular-nums; }
-  #probe-edge-modal .probe-3d-actions button { min-height: 44px; }
+  #probe-edge-close, #probe-edge-modal .probe-3d-actions button { min-height: var(--probe-3d-control-h); }
   #probe-edge-run { grid-column: -2 / -1; }
   #surface-facing-modal { width: min(1040px, calc(100% - 24px)); margin: auto; }
   .surface-facing-body { display: grid; gap: 16px; padding: 16px; }
@@ -849,7 +866,11 @@
   .origin-row label span { min-height: var(--tap-label-h); text-transform: uppercase; letter-spacing: .04em; }
   .origin-row input, .origin-row select { width: 100%; min-width: 0; }
   .origin-row button { align-self: end; justify-content: center; min-width: 0; white-space: nowrap; }
-  #probe-3d-modal { width: min(960px, calc(100% - 24px)); max-height: calc(100dvh - 24px); margin: auto; overflow: auto; overscroll-behavior: contain; --probe-3d-control-h: 44px; --probe-3d-label-h: 14px; }
+  #probe-3d-modal, #probe-edge-modal { bottom: 72px; max-height: calc(100dvh - 96px); margin: auto; overflow: auto; overscroll-behavior: contain; }
+  #probe-edge-modal .machine-settings-modal-body { max-height: none; overflow: visible; }
+  :is(#probe-3d-modal, #probe-edge-modal) #status-bar { left: 0; bottom: 0; }
+  :is(#probe-3d-modal, #probe-edge-modal) #notice { max-height: 64px; overflow-y: auto; justify-content: start; }
+  #probe-3d-modal { width: min(960px, calc(100% - 24px)); --probe-3d-control-h: 44px; --probe-3d-label-h: 14px; }
   #probe-3d-close, #probe-3d-modal .probe-3d-actions button { min-height: var(--probe-3d-control-h); }
   .probe-3d-body { min-width: 0; padding: 12px; display: grid; gap: 12px; }
   .probe-3d-settings { min-width: 0; display: grid; gap: 12px; align-content: start; }
@@ -860,13 +881,15 @@
   .probe-3d-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   .probe-3d-field.is-inactive { visibility: hidden; }
   .probe-3d-note { margin: 0; padding: 10px 12px; color: var(--warn); line-height: 1.45; background: rgba(217,154,58,.1); border: 1px solid rgba(217,154,58,.42); border-radius: var(--radius); }
-  .probe-3d-preflight:not(.is-visible) { display: none; }
-  .probe-3d-preflight { margin: 0; padding: 8px 12px; color: var(--err); line-height: 1.4; background: rgba(232,106,95,.1); border: 1px solid rgba(232,106,95,.46); border-radius: var(--radius); }
+  #probe-3d-modal:not(.is-edge) .p3d-edge-only, #probe-3d-modal.is-edge :is(.p3d-cycle-only, .probe-3d-field.is-inactive) { display: none; }
+  #probe-3d-modal.is-edge .probe-3d-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #probe-3d-modal.is-edge .probe-edge-diagram { height: 100%; }
+  #probe-3d-modal.is-edge .probe-edge-diagram svg { min-height: 0; }
   .probe-3d-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .probe-3d-actions button { min-height: 40px; justify-content: center; }
   .probe-3d-picker { display: grid; gap: 8px; }
   .p3d-options { display: grid; gap: 8px; }
-  .p3d-categories { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .p3d-categories { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .p3d-variants { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .p3d-option { min-width: 0; min-height: 56px; display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 8px; padding: 6px 8px; text-align: left; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
   .p3d-variants .p3d-option { min-height: 44px; grid-template-columns: 32px minmax(0, 1fr); }
@@ -921,10 +944,27 @@
   @media (min-width: 560px) and (max-width: 599px) {
     .probe-3d-settings .probe-3d-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
-  @media (max-width: 760px) { .p3d-option { grid-template-columns: 32px minmax(0, 1fr); } }
-  @media (max-width: 599px) { .p3d-categories { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 920px) { .p3d-option { grid-template-columns: 32px minmax(0, 1fr); } }
+  @media (max-width: 840px) {
+    .p3d-categories .p3d-option { grid-template-columns: 1fr; justify-items: center; gap: 4px; text-align: center; }
+    .p3d-categories .p3d-option-icon { width: 32px; }
+    .p3d-categories small { display: none; }
+  }
+  @media (max-width: 599px) {
+    .p3d-categories { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .p3d-categories .p3d-option { grid-column: span 2; padding: 4px; }
+    .p3d-categories .p3d-option:nth-child(n+4) { grid-column: span 3; }
+    .p3d-categories .p3d-option-text b { font-size: 12px; white-space: normal; }
+    #probe-3d-modal.is-edge .p3d-variants { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    #probe-3d-modal.is-edge .p3d-variants .p3d-option { grid-template-columns: 24px minmax(0, 1fr); padding: 4px; gap: 4px; }
+    #probe-3d-modal.is-edge .probe-3d-diagram { aspect-ratio: 2 / 1; }
+    #probe-3d-modal .machine-settings-modal-head { padding: 8px; }
+    .probe-3d-body, .probe-3d-settings { gap: 8px; }
+    .probe-3d-body { padding: 8px; }
+    #probe-3d-modal .p3d-legend { gap: 4px 8px; }
+  }
   @media (max-width: 559px) { .p3d-variants { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (min-width: 600px) and (max-height: 560px) {
+  @media (min-width: 600px) and (max-height: 640px) {
     #probe-3d-modal .machine-settings-modal-head { padding-block: 8px; }
     .probe-3d-body { padding: 8px; gap: 8px; }
     .probe-3d-diagram { max-height: 30dvh; }

@@ -3297,6 +3297,12 @@ func traceIdleTimeout(from, to TracePoint, feedMMMin float64) time.Duration {
 // garbled payload) are retried until the segment deadline; hard connection
 // errors still fail immediately.
 func (s *Service) waitTraceMotion(c *client.Conn, target machine.AxisValues, timeout time.Duration) (machine.Status, error) {
+	return s.waitForPosition(c, target, timeout, false)
+}
+
+// Some machines report Hold while stationary against a triggered probe.
+// Only a matching contact report permits this state, never a retract.
+func (s *Service) waitForPosition(c *client.Conn, target machine.AxisValues, timeout time.Duration, probeContact bool) (machine.Status, error) {
 	deadline := time.Now().Add(timeout)
 	var last machine.Status
 	var lastErr error
@@ -3306,7 +3312,7 @@ func (s *Service) waitTraceMotion(c *client.Conn, target machine.AxisValues, tim
 		case err == nil:
 			lastErr = nil
 			last = st
-			if st.State == machine.Idle && traceTargetReached(st.MPos, target) {
+			if (st.State == machine.Idle || (probeContact && st.State == machine.Hold)) && traceTargetReached(st.MPos, target) {
 				return st, nil
 			}
 			if st.State != machine.Idle && st.State != machine.Run {

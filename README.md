@@ -621,9 +621,38 @@ Normalized percentages are never converted to dBm. Makera's SSID is
 shown as not reported when it is absent from the available machine telemetry;
 the host's SSID is never assumed to describe the CNC.
 
+### Setting X or Y zero on one edge
+
+Fit the wired 3D probe and stop the spindle. With the machine in millimeters
+and workspace rotation at zero, jog the tip beside the stock at the height
+you want to touch. Leave a clear path to the face, disarm Movement and wait
+for Idle. The controller needs learned travel limits for the chosen axis.
+
+1. Open **Control → Work Zero → Probing → 3D Probe → Single edge**.
+   On the Surface the **Work zero** shortcut opens the same controls.
+2. Select the direction **toward** the stock. In the top view X+ moves right,
+   X− left, Y+ up and Y− down. Check the blue X0 or Y0 mark on the face.
+3. Check **Max travel** (0.1–40 mm) and **Tip diameter** (0.01–20 mm).
+   Press **Set X zero** or **Set Y zero**. A miss can trigger a probe alarm.
+
+The probe makes one lateral touch at the current Z. Sensei accounts for the
+tip radius, verifies the return to the start, then sets and checks the chosen
+work axis. The other axes keep their offsets. The readout at the retracted
+position normally shows a nonzero distance because zero is on the face.
+If verification fails, check the work coordinates before continuing.
+
 ### Measuring stock alignment
 
-With the wired 3D probe active, open **Control → Work Zero → Probing → Measure angle**. Probe the first point, jog to a second point along the same edge at the same height, then disarm Movement and reopen **Measure angle**. Both touches use the same probe direction and settings. The Control map shows the edge and the dialog reports its signed angle and drift. The two touches leave the active work offset intact.
+**Measure edge** and **Measure angle** under **Work Zero → Probing** leave
+work zero unchanged. Both show the start, direction and contact point from
+above and from the side. **Measure edge** reports the radius-compensated
+machine coordinate after one touch.
+
+For **Measure angle**, probe point 1, jog along the indicated axis at the
+same height, then disarm Movement and reopen **Measure angle**. The guide
+highlights point 2 on the same edge. Both touches use the same direction and
+settings. The Control map shows the edge and the dialog reports its signed
+angle and drift.
 
 The angle is relative to the positive machine axis along the edge. An edge probed in Y is compared with +X, and an edge probed in X is compared with +Y. This workflow recognizes stock Z1 tool 9999 and Community Firmware 2.3.0c 3D-probe tool numbers (999990 and up). Measure with the active workspace rotation set to zero. After upgrading, you can use the result in the Community Controller's WCS rotation controls.
 

@@ -6,6 +6,7 @@ export function isWiredProbeTool(id) {
 }
 
 export function toolDisplayName(toolID) {
+  if (isWiredProbeTool(Number(toolID))) return "3D Probe";
   switch (Number(toolID)) {
   case -1:
     return "Empty";
@@ -13,8 +14,6 @@ export function toolDisplayName(toolID) {
     return "Probe";
   case 8888:
     return "Laser";
-  case TOOL_3D_PROBE:
-    return "3D Probe";
   default:
     return Number.isFinite(Number(toolID)) ? "Tool " + Number(toolID) : "-";
   }

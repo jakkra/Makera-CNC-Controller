@@ -2533,7 +2533,9 @@ func (m *FakeMachine) statusAtLocked(now time.Time) string {
 		bracketed, state, fields, ok := parseFakeStatus(m.status)
 		if i := findFakeStatusField(fields, "MPos"); ok && state == "Idle" && i >= 0 {
 			mpos, _ := parseFakeAxisList(fields[i].value)
-			if len(mpos) >= 3 && math.Abs(mpos[2]-m.lastProbe.Machine.Z) < 0.001 {
+			contact := m.lastProbe.Machine
+			if len(mpos) >= 3 && math.Abs(mpos[0]-contact.X) < 0.001 &&
+				math.Abs(mpos[1]-contact.Y) < 0.001 && math.Abs(mpos[2]-contact.Z) < 0.001 {
 				return formatFakeStatus(bracketed, m.probeContactState, fields)
 			}
 		}

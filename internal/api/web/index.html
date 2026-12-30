@@ -1234,6 +1234,12 @@
           <option value="boss_block_x">Boss / block — X only</option>
           <option value="boss_block_y">Boss / block — Y only</option>
         </optgroup>
+        <optgroup label="Single edge">
+          <option value="edge_x+">Probe X+ and set X zero</option>
+          <option value="edge_x-">Probe X− and set X zero</option>
+          <option value="edge_y+">Probe Y+ and set Y zero</option>
+          <option value="edge_y-">Probe Y− and set Y zero</option>
+        </optgroup>
       </select>
     </div>
     <figure class="probe-3d-figure">
@@ -1242,8 +1248,9 @@
       <ul class="p3d-legend" aria-label="Diagram legend">
         <li><i class="p3d-key-start"></i>Start position</li>
         <li><i class="p3d-key-move"></i>Probing move</li>
-        <li><i class="p3d-key-travel"></i>Rapid travel</li>
-        <li><i class="p3d-key-origin"></i>New origin</li>
+        <li class="p3d-cycle-only"><i class="p3d-key-travel"></i>Rapid travel</li>
+        <li class="p3d-cycle-only"><i class="p3d-key-origin"></i>New origin</li>
+        <li class="p3d-edge-only"><i class="probe-edge-key-contact"></i>Edge zero</li>
       </ul>
     </figure>
     <div class="probe-3d-settings">
@@ -1251,14 +1258,14 @@
         <label id="probe-3d-x-field" class="probe-3d-field"><span>X Offset</span><input id="probe-3d-x" type="number" value="20" min="0" max="5000" step="0.1" inputmode="decimal"></label>
         <label id="probe-3d-y-field" class="probe-3d-field"><span>Y Offset</span><input id="probe-3d-y" type="number" value="20" min="0" max="5000" step="0.1" inputmode="decimal"></label>
         <label id="probe-3d-z-field" class="probe-3d-field"><span>Z Offset</span><input id="probe-3d-z" type="number" value="2" min="0" max="5000" step="0.1" inputmode="decimal"></label>
-        <label class="probe-3d-field"><span>Probe Diameter</span><input id="probe-3d-diameter" type="number" value="2" min="0.001" max="5000" step="0.001" inputmode="decimal"></label>
+        <label id="probe-3d-travel-field" class="probe-3d-field p3d-edge-only"><span>Max travel (mm)</span><input id="probe-3d-travel" type="number" value="10" min="0.1" max="40" step="0.1" inputmode="decimal" required></label>
+        <label class="probe-3d-field"><span>Tip diameter (mm)</span><input id="probe-3d-diameter" type="number" value="2" min="0.001" max="5000" step="0.001" inputmode="decimal" required></label>
       </div>
       <p id="probe-3d-note" class="probe-3d-note">Position the 3D Probe for the selected operation and make sure it is stable.</p>
       <div class="probe-3d-actions">
         <button type="button" id="probe-3d-cancel">Cancel</button>
-        <button type="button" id="probe-3d-run" class="primary" aria-describedby="probe-3d-note probe-3d-preflight">Probe</button>
+        <button type="button" id="probe-3d-run" class="primary" aria-describedby="probe-3d-sets probe-3d-placement probe-3d-note">Probe</button>
       </div>
-      <p id="probe-3d-preflight" class="probe-3d-preflight" aria-hidden="true"></p>
     </div>
   </div>
 </dialog>
@@ -1276,11 +1283,19 @@
 <dialog id="probe-edge-modal" class="origin-modal" aria-labelledby="probe-edge-title">
   <div class="machine-settings-modal-head"><h2 id="probe-edge-title">Measure edge</h2><button type="button" id="probe-edge-close">Close</button></div>
   <div class="machine-settings-modal-body">
-    <p id="probe-edge-placement">Place the wired probe at contact height with a clear approach along the selected axis.</p>
+    <figure class="probe-3d-figure">
+      <div id="probe-edge-diagram" class="probe-edge-diagram"></div>
+      <ul class="p3d-legend" aria-label="Diagram legend">
+        <li><i class="p3d-key-start"></i>Start</li>
+        <li><i class="p3d-key-move"></i>Probing move</li>
+        <li><i class="probe-edge-key-contact"></i>Contact</li>
+      </ul>
+      <figcaption class="probe-3d-caption" id="probe-edge-placement"></figcaption>
+    </figure>
     <div class="probe-3d-fields">
       <label class="probe-3d-field"><span>Direction</span><select id="probe-edge-direction"><option value="x+">X+</option><option value="x-">X−</option><option value="y+">Y+</option><option value="y-">Y−</option></select></label>
       <label class="probe-3d-field"><span>Travel (mm)</span><input id="probe-edge-travel" type="number" min="0.1" max="40" step="0.1" value="10" inputmode="decimal" required></label>
-      <label class="probe-3d-field"><span>Tip diameter (mm)</span><input id="probe-edge-tip" type="number" min="0.01" max="20" step="0.01" value="2" inputmode="decimal" required></label>
+      <label class="probe-3d-field"><span>Tip Ø (mm)</span><input id="probe-edge-tip" type="number" min="0.01" max="20" step="0.01" value="2" inputmode="decimal" aria-label="Tip diameter (mm)" required></label>
     </div>
     <p id="probe-edge-result" class="probe-edge-result" hidden></p>
     <div class="probe-3d-actions">

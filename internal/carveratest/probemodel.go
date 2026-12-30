@@ -124,9 +124,11 @@ func (m *FakeMachine) applyProbeMoveLocked(command string, values map[byte]float
 			axisCount++
 			if hasG53 {
 				target[idx] = targetValue
-			} else if m.absolute && subcode != 3 {
+			} else if m.absolute && subcode != 3 && !(subcode == 2 && (axis == 'X' || axis == 'Y')) {
 				target[idx] = targetValue + wco[idx]
 			} else {
+				// Makera's probe_XYZ uses delta_move for straight edge
+				// probing even in G90 with a nonzero work offset.
 				target[idx] += targetValue
 			}
 		}

@@ -1,10 +1,13 @@
+import { probeEdgeDiagram } from "./probe-edge-diagram.js";
+
 // Visual operation picker for the 3D Probe dialog.
 //
 // The hidden #probe-3d-kind select stays the single source of truth for the
 // requested operation; this module only renders illustrated radio groups that
 // write it, plus a top/side diagram of the selected firmware routine.
 //
-// Geometry follows MakeraZ1Firmware v1.1.2 ATCHandler (M480.1-.10):
+// Single edge is a lateral touch at the current height. All other geometry
+// follows MakeraZ1Firmware v1.1.2 ATCHandler (M480.1-.10):
 // - Outside corner: probe Z on the top face at the start point, move the X/Y
 //   offset outward past the edge, lower Z offset below the top, probe back
 //   toward each face. Sets X, Y and Z.
@@ -19,12 +22,14 @@
 
 const CORNERS = ["top_left", "top_right", "bottom_left", "bottom_right"];
 const AXES = ["xy", "x", "y"];
+const DIRECTIONS = ["x+", "x-", "y+", "y-"];
 
 export const PROBE_3D_CATEGORIES = [
   { id: "outside", label: "Outside corner", hint: "Corner of a block" },
   { id: "inside", label: "Inside corner", hint: "Corner of a pocket" },
   { id: "bore_pocket", label: "Bore / pocket", hint: "Center of a hole" },
   { id: "boss_block", label: "Boss / block", hint: "Center of a boss" },
+  { id: "edge", label: "Single edge", hint: "Set X or Y zero" },
 ];
 
 const CORNER_LABELS = {
@@ -33,9 +38,17 @@ const CORNER_LABELS = {
 const AXIS_LABELS = { xy: "X + Y", x: "X only", y: "Y only" };
 
 const isCornerCategory = (category) => category === "outside" || category === "inside";
+const directionLabel = (direction) => direction.toUpperCase().replace("-", "−");
+
+export function probe3DEdgeDirection(kind) {
+  const direction = kind?.startsWith("edge_") ? kind.slice(5) : "";
+  return DIRECTIONS.includes(direction) ? direction : "";
+}
 
 export function probe3DKindParts(kind) {
   kind = String(kind || "");
+  const direction = probe3DEdgeDirection(kind);
+  if (direction) return { category: "edge", variant: direction };
   for (const category of ["outside", "inside"]) {
     const variant = kind.startsWith(category + "_") ? kind.slice(category.length + 1) : "";
     if (CORNERS.includes(variant)) return { category, variant };
@@ -49,12 +62,14 @@ export function probe3DKindParts(kind) {
 }
 
 export function probe3DKindFromParts(category, variant) {
+  if (category === "edge") return "edge_" + (DIRECTIONS.includes(variant) ? variant : "x+");
   if (isCornerCategory(category)) return `${category}_${CORNERS.includes(variant) ? variant : "bottom_left"}`;
   if (category !== "bore_pocket" && category !== "boss_block") return "outside_bottom_left";
   return variant === "x" || variant === "y" ? `${category}_${variant}` : category;
 }
 
 export function probe3DVariants(category) {
+  if (category === "edge") return DIRECTIONS.map((id) => ({ id, label: directionLabel(id) }));
   return isCornerCategory(category)
     ? CORNERS.map((id) => ({ id, label: CORNER_LABELS[id] }))
     : AXES.map((id) => ({ id, label: AXIS_LABELS[id] }));
@@ -66,6 +81,13 @@ export function probe3DPlacement(kind, community = false) {
   const corner = (CORNER_LABELS[variant] || "").toLowerCase();
   const axes = variant === "x" ? "X" : (variant === "y" ? "Y" : "X/Y");
   switch (category) {
+    case "edge": {
+      const axis = variant[0].toUpperCase();
+      return {
+        start: `Start beside the edge at contact height. The tip moves ${directionLabel(variant)} toward the stock, then returns.`,
+        sets: `Sets ${axis} zero at the edge · ${axis === "X" ? "Y" : "X"} and Z unchanged`,
+      };
+    }
     case "outside":
       return { start: `Start a few mm above the top face, over the stock, within the X/Y offsets of the ${corner} corner.`, sets: "Sets X, Y and Z" };
     case "inside":
@@ -274,6 +296,7 @@ function sideView(category, variant, values) {
 
 export function probe3DDiagramSVG(kind, values = {}) {
   const { category, variant } = probe3DKindParts(kind);
+  if (category === "edge") return probeEdgeDiagram(variant, Number(values.travel), Number(values.diameter), null, true);
   const name = PROBE_3D_CATEGORIES.find((c) => c.id === category)?.label || "";
   const variantLabel = (isCornerCategory(category) ? CORNER_LABELS : AXIS_LABELS)[variant] || "";
   return SVG_OPEN(376, 228, `${name}, ${variantLabel}: top view and side section of the probing moves`) + DEFS +
@@ -284,6 +307,7 @@ export function probe3DDiagramSVG(kind, values = {}) {
 }
 
 function categoryIcon(id) {
+  if (id === "edge") return variantIcon(id, "x+");
   const body = {
     outside: `<rect x="14" y="8" width="26" height="22" class="p3d-icon-stock"/><circle cx="14" cy="30" r="3.5" class="p3d-icon-mark"/>`,
     inside: `<path d="M4 4 H40 V34 H18 V14 H4 Z" class="p3d-icon-stock"/><circle cx="18" cy="14" r="3.5" class="p3d-icon-mark"/>`,
@@ -295,7 +319,10 @@ function categoryIcon(id) {
 
 function variantIcon(category, id) {
   let body;
-  if (isCornerCategory(category)) {
+  if (category === "edge") {
+    const angle = { "x+": 0, "x-": 180, "y+": -90, "y-": 90 }[id];
+    body = `<g transform="rotate(${angle} 22 19)"><rect x="30" y="4" width="9" height="30" class="p3d-icon-stock"/><circle cx="8" cy="19" r="3.5" class="p3d-ball"/><path d="M13 18 H21 V14 L28 19 L21 24 V20 H13 Z" class="p3d-arrowhead-move"/></g>`;
+  } else if (isCornerCategory(category)) {
     const d = cornerDir(id);
     const cx = d.x > 0 ? 10 : 34;
     const cy = d.y > 0 ? 30 : 8;
@@ -329,7 +356,8 @@ function makeOptionButton(document, { id, label, hint, icon, group }) {
 // that own focus or handlers.
 export function createProbe3DPicker({ documentRef = globalThis.document, onChange = () => {} } = {}) {
   const document = documentRef;
-  const memory = { corner: "bottom_left", axis: "xy" };
+  const memory = { corner: "bottom_left", axis: "xy", edge: "x+" };
+  const variantGroupKey = (category) => isCornerCategory(category) ? "corner" : category === "edge" ? "edge" : "axis";
   let built = false;
   let lastDiagram = "";
 
@@ -345,7 +373,7 @@ export function createProbe3DPicker({ documentRef = globalThis.document, onChang
   }
 
   function chooseCategory(category) {
-    const variant = isCornerCategory(category) ? memory.corner : memory.axis;
+    const variant = memory[variantGroupKey(category)];
     choose(probe3DKindFromParts(category, variant));
   }
 
@@ -407,8 +435,7 @@ export function createProbe3DPicker({ documentRef = globalThis.document, onChang
   function render({ kind, values = {}, pending = false, community = false } = {}) {
     build();
     const { category, variant } = probe3DKindParts(kind);
-    if (isCornerCategory(category)) memory.corner = variant;
-    else memory.axis = variant;
+    memory[variantGroupKey(category)] = variant;
     const categories = categoryGroup();
     const variants = variantGroup();
     if (categories) sync([...categories.querySelectorAll(".p3d-option")], category, pending);
@@ -420,12 +447,12 @@ export function createProbe3DPicker({ documentRef = globalThis.document, onChang
         if (show) visible.push(button);
       }
       sync(visible, variant, pending);
-      variants.setAttribute("aria-label", isCornerCategory(category) ? "Corner" : "Probed axes");
+      variants.setAttribute("aria-label", category === "edge" ? "Probe direction toward the stock" : isCornerCategory(category) ? "Corner" : "Probed axes");
     }
     const diagram = document.getElementById("probe-3d-diagram");
     const svg = probe3DDiagramSVG(kind, values);
     if (diagram && svg !== lastDiagram) {
-      diagram.innerHTML = svg;
+      diagram.innerHTML = category === "edge" ? `<div class="probe-edge-diagram">${svg}</div>` : svg;
       lastDiagram = svg;
     }
     const placement = probe3DPlacement(kind, community);

@@ -174,6 +174,17 @@ Injection & control model (both modes — proxy alone OR with controller attache
   map normalized client input before it reaches the jog WebSocket but do not
   change the server-side jog speed limits or lease policy.
 
+## Lateral probing
+
+- **Measure edge** and **Measure angle** use `POST /api/probe/edge` and never
+  write work offsets. **3D Probe → Single edge** uses the distinct
+  `POST /api/probe/edge/zero` action. A direction is the probe's motion
+  toward the stock. Apply the signed tip radius once to the machine contact.
+- Take the transaction without queueing behind a jog. Verify contact and
+  return at the starting height before setting only the requested X or Y
+  zero. Check the resulting work coordinates before reporting success.
+  Keep the existing M480 corner and centering routines separate.
+
 ## File, playback and camera invariants
 
 - Each published cache revision owns immutable bytes under a unique path.

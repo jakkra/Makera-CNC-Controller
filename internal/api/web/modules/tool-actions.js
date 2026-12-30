@@ -223,7 +223,7 @@ function observeProbeExchange(m) {
   if (!probeExchange || !freshToolStatus(m)) return;
   if (m.state === "Alarm" || (m.state === "Tool" && m.tool?.target != null && !probeChangeWaiting(m))) {
     finishProbeExchange("3D Probe exchange interrupted. The machine reports " + m.state + ".", "error");
-  } else if (m.state === "Idle" && m.tool?.active === TOOL_3D_PROBE) {
+  } else if (m.state === "Idle" && isWiredProbeTool(m.tool?.active)) {
     finishProbeExchange("Machine reports the 3D Probe active.", "ok");
   } else if (probeExchange === "positioning" && probeChangeWaiting(m)) {
     finishProbeExchange("Fit and connect the 3D Probe, then press Continue.", "");
@@ -249,7 +249,7 @@ function exchangeProbe() {
   const m = state.machine;
   if (getReadOnly() || state.toolPending || probeExchange || !freshToolStatus(m)) return;
   if (probeChangeWaiting(m)) return continueToolChange();
-  if (m.state === "Idle" && m.tool?.active !== TOOL_3D_PROBE) return changeTool(TOOL_3D_PROBE);
+  if (m.state === "Idle" && !isWiredProbeTool(m.tool?.active)) return changeTool(TOOL_3D_PROBE);
 }
 
 function renderToolActions(m = state.machine || {}) {
@@ -307,7 +307,7 @@ function renderToolActions(m = state.machine || {}) {
     const confirm = probeChangeWaiting(m);
     const busy = changePending || continuePending;
     probe.disabled = getReadOnly() || !!pendingAction ||
-      (!confirm && (!freshToolStatus(m) || m.state !== "Idle" || m.tool?.active === TOOL_3D_PROBE));
+      (!confirm && (!freshToolStatus(m) || m.state !== "Idle" || isWiredProbeTool(m.tool?.active)));
     probe.classList.toggle("primary", confirm);
     setTextIfChanged(probe, confirm ? "Continue" : "Fit 3D Probe");
     probe.setAttribute("aria-label", confirm ? "Continue 3D Probe exchange" : "Fit 3D Probe");
@@ -316,7 +316,7 @@ function renderToolActions(m = state.machine || {}) {
   for (const fit of document.querySelectorAll?.("[data-fit-3d-probe]") || []) {
     const confirm = probeChangeWaiting(m);
     fit.disabled = getReadOnly() || !!pendingAction ||
-      (!confirm && (!freshToolStatus(m) || m.state !== "Idle" || m.tool?.active === TOOL_3D_PROBE));
+      (!confirm && (!freshToolStatus(m) || m.state !== "Idle" || isWiredProbeTool(m.tool?.active)));
     fit.classList.toggle("primary", confirm);
     setTextIfChanged(fit, confirm ? "Continue" : "Fit 3D Probe");
     setElementBusy(fit, changePending || continuePending);

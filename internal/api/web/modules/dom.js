@@ -14,6 +14,19 @@ export function setElementBusy(el, busy) {
   else el.removeAttribute("aria-busy");
 }
 
+// A native modal makes everything outside it inert and blurs the page.
+// Keep the one fixed bottom bar visible and accessible during a probe.
+export function showProbeDialog(dialog) {
+  dialog.showModal();
+  const doc = dialog.ownerDocument;
+  const bar = doc?.getElementById("status-bar");
+  if (!bar) return;
+  dialog.appendChild(bar);
+  dialog.addEventListener("close", () => {
+    if (bar.parentNode === dialog && !dialog.open) doc.body.appendChild(bar);
+  }, { once: true });
+}
+
 export function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>\"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }

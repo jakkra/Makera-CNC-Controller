@@ -22,7 +22,7 @@ test("3D probe preflight reports learned soft-limit violations", () => {
 });
 
 test("origin probing interactions bind only on demand and preserve registration and Enter behavior", () => {
-  const ids = ["origin-probe-z", "origin-probe-3d", "probe-3d-close", "probe-3d-cancel", "probe-3d-run", "probe-3d-kind", "probe-3d-x", "probe-3d-y", "probe-3d-z", "probe-3d-diameter", "probe-3d-x-field", "probe-3d-y-field", "probe-3d-z-field", "probe-3d-note", "probe-3d-preflight", "probe-3d-modal", "origin-set-xyz-open", "origin-set-open", "origin-presets-open", "origin-xyz-close", "origin-set-close", "origin-presets-close", "origin-xyz-x", "origin-xyz-y", "origin-xyz-z", "origin-set-source", "origin-set-x", "origin-set-y", "saved-origin-select", "origin-xyz-apply", "origin-set-apply", "saved-origin-recall", "saved-origin-save", "saved-origin-delete"];
+  const ids = ["origin-probe-z", "origin-probe-3d", "probe-3d-close", "probe-3d-cancel", "probe-3d-run", "probe-3d-kind", "probe-3d-x", "probe-3d-y", "probe-3d-z", "probe-3d-diameter", "probe-3d-x-field", "probe-3d-y-field", "probe-3d-z-field", "probe-3d-note", "probe-3d-travel", "probe-3d-modal", "origin-set-xyz-open", "origin-set-open", "origin-presets-open", "origin-xyz-close", "origin-set-close", "origin-presets-close", "origin-xyz-x", "origin-xyz-y", "origin-xyz-z", "origin-set-source", "origin-set-x", "origin-set-y", "saved-origin-select", "origin-xyz-apply", "origin-set-apply", "saved-origin-recall", "saved-origin-save", "saved-origin-delete"];
   const nodes = new Map(ids.map((id) => [id, {
     id, value: "", disabled: false, open: false, focused: false, showCount: 0, closeCount: 0,
     classList: { toggle() {} }, setAttribute() {}, addEventListener(type, callback) { this["on" + type] = callback; },
@@ -57,7 +57,7 @@ test("origin probing interactions bind only on demand and preserve registration 
   ]);
   assert.ok(formRenders > 0, "3D probe form renders at the original setup point");
   assert.equal(nodes.get("probe-3d-kind").onchange, feature.renderProbe3DForm);
-  for (const id of ["probe-3d-x", "probe-3d-y", "probe-3d-z", "probe-3d-diameter"]) assert.equal(nodes.get(id).oninput, feature.renderProbe3DForm);
+  for (const id of ["probe-3d-x", "probe-3d-y", "probe-3d-z", "probe-3d-diameter", "probe-3d-travel"]) assert.equal(nodes.get(id).oninput, feature.renderProbe3DForm);
   let prevented = 0;
   nodes.get("origin-xyz-x").onkeydown({ key: "Enter", preventDefault() { prevented++; } });
   nodes.get("origin-set-x").onkeydown({ key: "Enter", preventDefault() { prevented++; } });
@@ -104,4 +104,109 @@ test("Probe Z runs with the 3D Probe active and still rejects other tools", asyn
   const withCutter = await run({ probe: false, probe3D: false });
   assert.deepEqual(withCutter.requests, []);
   assert.equal(withCutter.messages.at(-1)[1], "Z probe requires the probe tool or the 3D Probe to be active.");
+});
+
+function singleEdgeUI(direction, reply) {
+  const values = { kind: "edge_" + direction, travel: "8", diameter: "2.345", x: "", y: "invalid", z: "" };
+  const nodes = new Map();
+  for (const id of [...Object.keys(values), "modal", "run", "close", "cancel", "note", "sets", "placement", "diagram"]) {
+    nodes.set("probe-3d-" + id, {
+      value: values[id], classList: { toggle() {} },
+      open: id === "modal", close() { this.open = false; },
+    });
+  }
+  const get = (id) => nodes.get("probe-3d-" + id);
+  const jog = { target: { x: -40 }, targetLabel: "X -40" };
+  const machine = { connected: true, state: "Idle", mpos: { x: -30, y: -25 }, tool: { active: 9999 } };
+  const requests = [], feedback = [];
+  const feature = createOriginProbing({
+    documentRef: { getElementById: (id) => nodes.get(id) || null },
+    getMachine: () => machine, getJog: () => jog,
+    getUI: () => ({ machine: { learned: { soft_endstop: { x_min: -100, x_max: 0, y_min: -100, y_max: 0 } } } }),
+    is3DProbeToolActive: () => machine.tool.active === 9999, tapMoveTargetBusy: () => false,
+    setTextIfChanged: (node, text) => { node.textContent = text; },
+    setElementBusy: (node, busy) => { node.busy = busy; },
+    setStatusMessage: (key, text, kind, opts) => { if (text) feedback.push({ key, text, kind, opts }); },
+    renderJog() {}, pollMachine() {}, setTimeoutRef() {}, appendGcodeLine() {},
+    request: async (url, opts) => {
+      requests.push([opts.method, url, JSON.parse(opts.body)]);
+      return { json: async () => reply };
+    },
+  });
+  feature.renderProbe3DForm();
+  return { feature, get, jog, machine, requests, feedback };
+}
+
+test("single edge submits only the selected approach and preserves the machine operation until verified", async () => {
+  for (const direction of ["x+", "x-", "y+", "y-"]) {
+    const axis = direction[0];
+    const label = axis.toUpperCase();
+    const { feature, get, jog, requests, feedback } = singleEdgeUI(direction, { verified: true, axis, machine_edge_mm: -12.345 });
+    assert.equal(get("run").textContent, "Set " + label + " zero");
+    assert.equal(get("travel").disabled, false);
+    for (const name of ["x", "y", "z"]) assert.equal(get(name).disabled, true);
+    assert.ok(get("diagram").innerHTML.includes(">" + label + "0<"));
+    assert.ok(get("diagram").innerHTML.includes("Ø 2.345 mm"));
+    const pending = feature.runProbe3D();
+    assert.equal(jog.probe3DPending, true);
+    assert.equal(jog.zProbePending, true);
+    assert.equal(get("run").busy, true);
+    for (const id of ["kind", "travel", "diameter", "close", "cancel", "run"]) assert.equal(get(id).disabled, true);
+    assert.equal(feedback.at(-1).opts.timeoutMs, 0);
+    feature.closeProbe3D();
+    assert.equal(get("modal").open, true);
+    await feature.runProbe3D();
+    await pending;
+    assert.deepEqual(requests, [["POST", "/api/probe/edge/zero", {
+      axis, direction: direction[1] === "+" ? 1 : -1, travel_mm: 8, tip_diameter_mm: 2.345,
+    }]]);
+    assert.equal(get("modal").open, false);
+    assert.equal(jog.probe3DPending, false);
+    assert.equal(jog.zProbePending, false);
+    assert.equal(jog.target, null);
+    assert.equal(feedback.at(-1).kind, "ok");
+    assert.match(feedback.at(-1).text, /-12\.345 mm/);
+  }
+});
+
+test("single edge blocks an unsafe setup without sending motion or discarding edits", async () => {
+  for (const change of [
+    ({ jog }) => { jog.armPending = true; },
+    ({ jog }) => { jog.availability = { reason: "busy" }; },
+    ({ machine }) => { machine.stale = true; },
+    ({ machine }) => { machine.tool.active = 0; },
+    ({ machine }) => { machine.mpos.x = -7; },
+    ({ get }) => { get("travel").value = "0"; },
+    ({ get }) => { get("travel").value = "41"; },
+    ({ get }) => { get("diameter").value = "0.001"; },
+    ({ get }) => { get("diameter").value = "21"; },
+    ({ get }) => { get("kind").value = "edge_z-"; },
+  ]) {
+    const ui = singleEdgeUI("x+");
+    change(ui);
+    await ui.feature.runProbe3D();
+    assert.deepEqual(ui.requests, []);
+    assert.equal(ui.get("modal").open, true);
+    assert.equal(ui.feedback.at(-1).kind, "error");
+    assert.equal(ui.jog.targetLabel, "X -40");
+  }
+});
+
+test("single edge rejects missing or mismatched verification, and retains travel across operation changes", async () => {
+  for (const reply of [{ verified: false, axis: "x", machine_edge_mm: 5 }, { verified: true, axis: "y", machine_edge_mm: 5 }, { verified: true, axis: "x" }]) {
+    const { feature, get, feedback } = singleEdgeUI("x-", reply);
+    await feature.runProbe3D();
+    assert.equal(get("modal").open, true);
+    assert.equal(get("run").busy, false);
+    assert.equal(get("travel").disabled, false);
+    assert.equal(feedback.at(-1).kind, "error");
+    get("kind").value = "outside_bottom_left";
+    feature.renderProbe3DForm();
+    assert.equal(get("travel").disabled, true);
+    assert.equal(get("x").disabled, false);
+    get("kind").value = "edge_y+";
+    feature.renderProbe3DForm();
+    assert.equal(get("travel").value, "8");
+    assert.equal(get("run").textContent, "Set Y zero");
+  }
 });

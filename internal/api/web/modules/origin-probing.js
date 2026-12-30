@@ -1,4 +1,5 @@
-import { createProbe3DPicker } from "./probe-3d-picker.js";
+import { createProbe3DPicker, probe3DEdgeDirection } from "./probe-3d-picker.js";
+import { showProbeDialog } from "./dom.js";
 import { createEdgeProbing } from "./probe-edge.js";
 import { createFlattenA } from "./flatten-a.js";
 
@@ -113,8 +114,8 @@ function renderOriginButtons() {
   renderOriginSetSourceLabels();
 }
 
-function setOriginFeedback(text, kind = "") {
-  setStatusMessage("origin-action", text, kind, { force: true });
+function setOriginFeedback(text, kind = "", options = {}) {
+  setStatusMessage("origin-action", text, kind, { force: true, ...options });
 }
 
 function renderOriginSetSourceLabels() {
@@ -567,6 +568,10 @@ function closeOriginDialog(id) {
 
 function probe3DFieldRules(kind) {
   kind = String(kind || "");
+  if (probe3DEdgeDirection(kind)) {
+    return { x: false, y: false, z: false,
+      note: "Check tip diameter and clearance at this Z. A missed contact triggers an alarm." };
+  }
   const x = !kind.endsWith("_y");
   const y = !kind.endsWith("_x");
   const z = !kind.startsWith("bore_pocket");
@@ -640,6 +645,22 @@ function probe3DLearnedTravelBounds() {
 
 function probe3DPreflightFromControls() {
   const kind = document.getElementById("probe-3d-kind")?.value || "";
+  const direction = probe3DEdgeDirection(kind);
+  if (direction) {
+    const axis = direction[0];
+    const travel = Number(document.getElementById("probe-3d-travel")?.value);
+    const current = state.machine.mpos?.[axis];
+    const bounds = probe3DLearnedTravelBounds()[axis];
+    // Missing or stale telemetry is checked on the actual machine lease.
+    // Keep an absent UI snapshot from permanently disabling the action.
+    if (bounds && Number.isFinite(current) && Number.isFinite(travel)) {
+      const available = direction[1] === "+" ? bounds.max - current : current - bounds.min;
+      if (travel > available) {
+        return { blocked: true, warning: `Soft-limit risk. Only ${Math.max(0, available).toFixed(3)} mm available in ${direction.toUpperCase()}. Reduce travel or reposition the probe.` };
+      }
+    }
+    return { blocked: false, warning: "" };
+  }
   const x = Number(document.getElementById("probe-3d-x")?.value);
   const y = Number(document.getElementById("probe-3d-y")?.value);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return { blocked: false, warning: "" };
@@ -648,6 +669,9 @@ function probe3DPreflightFromControls() {
 
 function renderProbe3DForm() {
   const kind = document.getElementById("probe-3d-kind")?.value || "";
+  const direction = probe3DEdgeDirection(kind);
+  const dialog = document.getElementById("probe-3d-modal");
+  dialog?.classList.toggle("is-edge", !!direction);
   const rules = probe3DFieldRules(kind);
   const pending = !!state.jog.probe3DPending;
   for (const axis of ["x", "y", "z"]) {
@@ -660,13 +684,19 @@ function renderProbe3DForm() {
   }
   const kindSelect = document.getElementById("probe-3d-kind");
   const diameter = document.getElementById("probe-3d-diameter");
+  const travel = document.getElementById("probe-3d-travel");
   if (kindSelect) kindSelect.disabled = pending;
-  if (diameter) diameter.disabled = pending;
+  if (travel) travel.disabled = pending || !direction;
+  if (diameter) {
+    diameter.disabled = pending;
+    diameter.min = direction ? "0.01" : "0.001";
+    diameter.max = direction ? "20" : "5000";
+  }
   const note = document.getElementById("probe-3d-note");
   if (note) note.textContent = rules.note;
   probe3DPicker.render({
     kind,
-    values: {
+    values: direction ? { travel: travel.value, diameter: diameter.value } : {
       x: document.getElementById("probe-3d-x")?.value,
       y: document.getElementById("probe-3d-y")?.value,
       z: document.getElementById("probe-3d-z")?.value,
@@ -675,16 +705,13 @@ function renderProbe3DForm() {
     pending,
   });
   const preflight = probe3DPreflightFromControls();
-  const preflightNode = document.getElementById("probe-3d-preflight");
-  if (preflightNode) {
-    preflightNode.textContent = preflight.warning;
-    preflightNode.classList.toggle("is-visible", preflight.blocked);
-    preflightNode.setAttribute("aria-hidden", preflight.blocked ? "false" : "true");
+  if (dialog?.open && !pending) {
+    setStatusMessage("probe-3d-limit", preflight.warning, "error", { timeoutMs: 0 });
   }
   const run = document.getElementById("probe-3d-run");
   if (run) {
     run.disabled = pending || preflight.blocked;
-    setTextIfChanged(run, pending ? "Probing..." : "Probe");
+    setTextIfChanged(run, pending ? "Probing…" : direction ? `Set ${direction[0].toUpperCase()} zero` : "Probe");
     setElementBusy(run, pending);
   }
   const cancel = document.getElementById("probe-3d-cancel");
@@ -704,8 +731,18 @@ function probe3DNumber(id, label, positive = false) {
 }
 
 function probe3DRequestFromControls() {
+  const kind = document.getElementById("probe-3d-kind")?.value || "";
+  const direction = probe3DEdgeDirection(kind);
+  if (direction) {
+    const travel = probe3DNumber("probe-3d-travel", "Max travel");
+    const tip = probe3DNumber("probe-3d-diameter", "Tip diameter");
+    if (travel < 0.1 || travel > 40) throw new Error("Max travel must be between 0.1 and 40 mm.");
+    if (tip < 0.01 || tip > 20) throw new Error("Tip diameter must be between 0.01 and 20 mm.");
+    return { axis: direction[0], direction: direction[1] === "+" ? 1 : -1, travel_mm: travel, tip_diameter_mm: tip };
+  }
+  if (!kind || kind.startsWith("edge_")) throw new Error("Choose a 3D probe operation.");
   return {
-    kind: document.getElementById("probe-3d-kind")?.value || "",
+    kind,
     x_offset_mm: probe3DNumber("probe-3d-x", "X Offset"),
     y_offset_mm: probe3DNumber("probe-3d-y", "Y Offset"),
     z_offset_mm: probe3DNumber("probe-3d-z", "Z Offset"),
@@ -714,7 +751,7 @@ function probe3DRequestFromControls() {
 }
 
 function openProbe3D() {
-  if (state.jog.armed) {
+  if (state.jog.armed || state.jog.armPending || state.jog.availability?.reason === "busy") {
     setOriginFeedback("Disarm Movement before running 3D probe.", "error");
     return;
   }
@@ -728,8 +765,8 @@ function openProbe3D() {
   }
   const dialog = document.getElementById("probe-3d-modal");
   if (!dialog || dialog.open) return;
+  showProbeDialog(dialog);
   renderProbe3DForm();
-  dialog.showModal();
   probe3DPicker.focusSelected();
 }
 
@@ -740,7 +777,7 @@ function closeProbe3D() {
 
 async function runProbe3D() {
   if (state.jog.zProbePending || tapMoveTargetBusy() || state.jog.zStepPending || hasPendingOriginOperation()) return;
-  if (state.jog.armed) {
+  if (state.jog.armed || state.jog.armPending || state.jog.availability?.reason === "busy") {
     setOriginFeedback("Disarm Movement before running 3D probe.", "error");
     return;
   }
@@ -759,7 +796,7 @@ async function runProbe3D() {
     setOriginFeedback(e.message, "error");
     return;
   }
-  const preflight = probe3DTravelPreflight(body.kind, body.x_offset_mm, body.y_offset_mm, state.machine.mpos, probe3DLearnedTravelBounds(), state.machine.fields, state.machine.tool?.active);
+  const preflight = probe3DPreflightFromControls();
   if (preflight.blocked) {
     setOriginFeedback(preflight.warning, "error");
     renderProbe3DForm();
@@ -768,28 +805,31 @@ async function runProbe3D() {
 
   state.jog.zProbePending = true;
   state.jog.probe3DPending = true;
-  setOriginFeedback("Starting 3D probe...");
+  const axis = body.axis?.toUpperCase();
+  setOriginFeedback(axis ? `Probing the edge for ${axis} zero…` : "Starting 3D probe...", "", { timeoutMs: 0 });
   renderJog();
   renderProbe3DForm();
   try {
-    const resp = await request("/api/probe/3d", {
+    const resp = await request(axis ? "/api/probe/edge/zero" : "/api/probe/3d", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const result = await resp.json();
-    // M480 owns all subsequent motion and origin changes, so a completed Tap
-    // Move target no longer represents an active or useful machine target.
-    // Clear it only after the 3D-probe command has been accepted; rejected
-    // requests retain the marker.
+    if (axis && (result.verified !== true || result.axis !== body.axis || !Number.isFinite(result.machine_edge_mm))) {
+      throw new Error(`Could not verify ${axis} zero at the measured edge. Check the work offset before continuing.`);
+    }
+    // An accepted probe replaces the previous Tap Move target.
     state.jog.target = null;
     state.jog.targetLabel = "";
-    setOriginFeedback(result.message || "3D probe command sent; machine completion was not available.", result.verified ? "ok" : "");
+    const message = axis ? `${axis} zero verified at machine ${axis} ${result.machine_edge_mm.toFixed(3)} mm.` : "3D probe command sent; machine completion was not available.";
+    setOriginFeedback(result.message || message, result.verified ? "ok" : "");
     document.getElementById("probe-3d-modal")?.close();
     pollMachine();
     setTimeout(pollMachine, 1200);
   } catch (e) {
     setOriginFeedback("3D probe failed: " + e.message, "error");
+    if (axis) pollMachine();
     appendGcodeLine({ seq: "local-" + Date.now(), dir: "recv", source: "api", text: "error: " + e.message });
   } finally {
     state.jog.probe3DPending = false;
@@ -905,13 +945,14 @@ function recallSelectedOrigin() {
     bindButtonAction(document.getElementById("probe-3d-cancel"), closeProbe3D);
     bindButtonAction(document.getElementById("probe-3d-run"), runProbe3D);
     document.getElementById("probe-3d-kind").onchange = renderProbe3DForm;
-    for (const id of ["probe-3d-x", "probe-3d-y", "probe-3d-z", "probe-3d-diameter"]) {
+    for (const id of ["probe-3d-x", "probe-3d-y", "probe-3d-z", "probe-3d-diameter", "probe-3d-travel"]) {
       document.getElementById(id).oninput = renderProbe3DForm;
     }
     document.getElementById("probe-3d-modal").addEventListener("cancel", (e) => {
       e.preventDefault();
       closeProbe3D();
     });
+    document.getElementById("probe-3d-modal").addEventListener("close", () => setStatusMessage("probe-3d-limit", ""));
     renderProbe3DForm();
     bindButtonAction(document.getElementById("origin-set-xyz-open"), () => openOriginDialog("origin-xyz-modal"));
     bindButtonAction(document.getElementById("origin-set-open"), () => openOriginDialog("origin-set-modal"));

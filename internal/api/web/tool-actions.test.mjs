@@ -94,4 +94,11 @@ test("the Work Zero shortcut finishes a 3D Probe exchange only when the machine 
   assert.deepEqual(messages.at(-1), { key: "tool", message: "Machine reports the 3D Probe active.", kind: "ok" });
   assert.equal(attrs.has("aria-busy"), false);
   assert.equal(button.disabled, true);
+  update("Idle", { active: 999990 });
+  assert.equal(toolDisplayName(999990), "3D Probe");
+  assert.equal(button.disabled, true, "the connected Community probe is already fitted");
+  click();
+  await drain();
+  assert.equal(requests.length, 2);
+  assert.equal(validToolID(999990), false, "observed IDs do not authorize a new tool change command");
 });

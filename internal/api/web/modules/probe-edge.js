@@ -1,5 +1,6 @@
-import { setElementBusy, setSoftDisabled, setTextIfChanged } from "./dom.js";
+import { setElementBusy, setSoftDisabled, setTextIfChanged, showProbeDialog } from "./dom.js";
 import { isWiredProbeTool } from "./tooling.js";
+import { probeEdgeDiagram } from "./probe-edge-diagram.js";
 
 const MIN_BASELINE_MM = 0.05; // Match the firmware position verification tolerance.
 
@@ -34,6 +35,7 @@ export function createEdgeProbing({
   let first = null;
   let second = null;
   let angleLabel = "";
+  let lastDiagram = "";
   const drafts = {};
 
   function feedback(message, kind = "", timeoutMs) {
@@ -61,14 +63,29 @@ export function createEdgeProbing({
     controls().forEach((control, i) => { control.value = values[i]; });
   }
 
+  function renderGuide() {
+    const [direction, travel, tip] = controls();
+    const along = alongEdge(direction.value[0]).toUpperCase();
+    const step = !angleMode ? null : second ? "done" : first ? 2 : 1;
+    const diagram = node("probe-edge-diagram");
+    const svg = probeEdgeDiagram(direction.value, travel.valueAsNumber, tip.valueAsNumber, step);
+    if (diagram && lastDiagram !== svg) {
+      diagram.innerHTML = svg;
+      lastDiagram = svg;
+    }
+    let placement = "Start beside the stock at contact height. The probe returns to its start after contact. Work zero stays unchanged.";
+    if (step === 1) placement = `Probe point 1 at contact height. After the probe returns, jog along ${along} at the same Z. Disarm Movement and reopen Measure angle.`;
+    if (step === 2) placement = `Probe point 2 on the same edge, at a different ${along} position and the same Z as point 1. The probe returns after contact.`;
+    if (step === "done") placement = `The angle is measured from the positive ${along} axis. Work zero stays unchanged.`;
+    setTextIfChanged(node("probe-edge-placement"), placement);
+  }
+
   function renderDialog() {
     const run = node("probe-edge-run");
     const result = node("probe-edge-result");
     const reset = node("probe-edge-reset");
     setTextIfChanged(node("probe-edge-title"), angleMode ? "Measure edge angle" : "Measure edge");
-    setTextIfChanged(node("probe-edge-placement"), angleMode
-      ? "Probe two points on the same edge at the same height. Reposition with Jog between points, then disarm Movement."
-      : "Place the wired probe at contact height with a clear approach along the selected axis.");
+    renderGuide();
     result.hidden = !angleMode || !first;
     setTextIfChanged(result, angleLabel || (first ? `Point 1 · X ${first.x.toFixed(3)} · Y ${first.y.toFixed(3)} mm` : ""));
     reset.hidden = !angleMode;
@@ -89,7 +106,7 @@ export function createEdgeProbing({
     }
     angleMode = angle;
     renderDialog();
-    dialog.showModal();
+    showProbeDialog(dialog);
   }
 
   async function probe() {
@@ -169,6 +186,8 @@ export function createEdgeProbing({
   function bind(bindButtonAction) {
     const dialog = node("probe-edge-modal");
     if (!dialog) return;
+    node("probe-edge-direction").addEventListener("change", renderGuide);
+    for (const id of ["probe-edge-travel", "probe-edge-tip"]) node(id).addEventListener("input", renderGuide);
     bindButtonAction(node("origin-probe-edge"), () => open(false));
     bindButtonAction(node("origin-probe-angle"), () => open(true));
     bindButtonAction(node("probe-edge-close"), () => { if (!pending) dialog.close(); });

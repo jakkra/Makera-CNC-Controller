@@ -1,6 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bindButtonAction } from "./modules/dom.js";
+import { bindButtonAction, showProbeDialog } from "./modules/dom.js";
+
+test("probing keeps the one bottom status bar in the active modal and restores it on close", () => {
+  const appendChild = function(node) { node.parentNode = this; };
+  const body = { appendChild };
+  const bar = { parentNode: body };
+  const dialog = () => ({
+    ownerDocument: { body, getElementById: (id) => id === "status-bar" ? bar : null },
+    appendChild,
+    showModal() { this.open = true; },
+    addEventListener(type, handler) { this[type] = handler; },
+  });
+  const origin = dialog(), measure = dialog();
+  showProbeDialog(origin);
+  assert.equal(bar.parentNode, origin);
+  origin.open = false;
+  showProbeDialog(measure);
+  origin.close(); // the previous dialog's close event can be queued
+  assert.equal(bar.parentNode, measure);
+  measure.open = false;
+  measure.close();
+  assert.equal(bar.parentNode, body);
+});
 
 function makeButton() {
   const listeners = new Map();

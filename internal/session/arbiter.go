@@ -277,7 +277,21 @@ func (a *Arbiter) WithMachine(requireIdle bool, fn func(*client.Conn) error) err
 	// connection at a time. Held for the whole callback.
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
+	return a.withMachineLocked(requireIdle, fn)
+}
 
+// TryWithMachine uses the same transaction and idle gates as WithMachine.
+// A probe at the current position must not queue behind a jog or another
+// transaction that can change that position before the probe starts.
+func (a *Arbiter) TryWithMachine(requireIdle bool, fn func(*client.Conn) error) error {
+	if !a.opMu.TryLock() {
+		return ErrBusy
+	}
+	defer a.opMu.Unlock()
+	return a.withMachineLocked(requireIdle, fn)
+}
+
+func (a *Arbiter) withMachineLocked(requireIdle bool, fn func(*client.Conn) error) error {
 	a.mu.Lock()
 	mode := a.mode
 	inj := a.injector
